@@ -4,6 +4,21 @@ Nieuwste bovenaan. De datum is de publicatiedatum van de release op GitHub; de i
 heet steeds `T8-Lan-v<major.minor>-setup.exe`. Bijwerken hoort bij elke release, in dezelfde
 commit (zie `CLAUDE.md`).
 
+## 0.6.1 - 2026-12-03
+
+### Nieuw
+- Netwerkscan herkent **Devantech-relaiskaarten** (Robot Electronics ETH002 en ETH002-B).
+  Per adres een leesopdracht op TCP-poort 17494 ("Get Module Info", alleen voor apparaten
+  die geen camera zijn) geeft type, hardware- en firmwareversie, ook in een ander bereik.
+  Daarnaast één broadcast op UDP-poort 30303: zo verschijnt ook een kaart die zonder
+  DHCP-server op zijn noodadres 192.168.0.200 staat, met de melding dat de pc eerst in
+  dat subnet moet.
+
+### Beveiliging
+- `url` 2.5.9 (RUSTSEC-2026-0592) en `cookie` 0.18.3 (RUSTSEC-2026-0594). `glib` 0.18 blijft:
+  het zit alleen in de Linux-build van Tauri (via `gtk` 0.18) en is zonder nieuwe Tauri niet
+  bij te werken.
+
 ## 0.6.0 - 2026-11-13
 
 ### Nieuw

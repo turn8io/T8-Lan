@@ -15,9 +15,9 @@
     Vereist: het Signing-pakket in ..\Signing (lokaal, niet in git) en een geldige
     `az login` op de turn8.io-tenant (zie skill `turn8-signing`).
 
-    Gebruik:  .\scripts\release-signed.ps1 [-SkipBuild]
+    Gebruik:  .\scripts\release-signed.ps1 [-SkipBuild] [-Notes "wijzigingen"]
 #>
-param([switch] $SkipBuild)
+param([switch] $SkipBuild, [string] $Notes)
 # 'Continue' i.p.v. 'Stop': native tools (node/tauri, signtool, makensis) schrijven
 # voortgang naar stderr, wat PowerShell 5.1 anders als terminerende fout ziet. Fouten
 # vangen we expliciet op via $LASTEXITCODE.
@@ -84,4 +84,26 @@ foreach ($f in $exe, $setup) {
     '{0,-24} {1,-10} {2}' -f (Split-Path $f -Leaf), $s.Status, $s.SignerCertificate.Subject
     if ($s.Status -ne 'Valid') { throw "handtekening ongeldig: $f" }
 }
+
+# Afspraak (skill release-map): de getekende installer staat als enige exe in .release,
+# met RELEASE.txt erbij (nieuwste blok bovenaan). VÃ³Ã³r het publiceren.
+Write-Host '== 6. .release vullen =='
+$releaseDir = Join-Path $root '.release'
+New-Item $releaseDir -ItemType Directory -Force | Out-Null
+Get-ChildItem $releaseDir -Filter '*.exe' | Remove-Item -Force
+Copy-Item $setup $releaseDir -Force
+$sha = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+$releaseTxt = Join-Path $releaseDir 'RELEASE.txt'
+if (-not $Notes) { $Notes = "Versie $($conf.version)" }
+$entry = @(
+    "Gebouwd:    $(Get-Date -Format 'yyyy-MM-dd HH:mm') (lokale tijd)"
+    "Versie:     $($conf.version)"
+    "Bestand:    $(Split-Path $setup -Leaf)"
+    "SHA-256:    $sha"
+    "Getekend:   Turn8.io BV (Azure Trusted Signing)"
+    "Wijzigingen: $Notes"
+    ''
+) -join "`r`n"
+$previous = if (Test-Path $releaseTxt) { Get-Content $releaseTxt -Raw } else { '' }
+[IO.File]::WriteAllText($releaseTxt, $entry + "`r`n" + $previous, (New-Object Text.UTF8Encoding $false))
 Write-Host "Klaar: $setup"

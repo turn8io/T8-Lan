@@ -27,7 +27,7 @@ pub const NX_PORT: u16 = 7001;
 
 /// TCP-verbinding naar `ip:port` vanaf het adapter-IP `src`, zodat de probe via de gekozen
 /// kaart loopt en niet via de kaart die Windows toevallig kiest.
-fn connect(src: Ipv4Addr, ip: &str, port: u16, timeout: Duration) -> Option<TcpStream> {
+pub(super) fn connect(src: Ipv4Addr, ip: &str, port: u16, timeout: Duration) -> Option<TcpStream> {
     let dest: SocketAddr = SocketAddrV4::new(ip.parse().ok()?, port).into();
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).ok()?;
     socket.bind(&SocketAddr::from(SocketAddrV4::new(src, 0)).into()).ok()?;

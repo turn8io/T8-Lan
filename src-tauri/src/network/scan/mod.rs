@@ -1,11 +1,11 @@
 //! Netwerkscan: ontdek alle bezette IP's in een bereik en verrijk camera's, NVR's,
-//! intercoms en alarmpanelen met merk en type.
+//! intercoms, relaiskaarten en alarmpanelen met merk en type.
 //!
 //! Het bereik is standaard het eigen subnet van de gekozen adapter (uit IP en masker), of
 //! een door de monteur opgegeven subnet. Twee routes:
 //!
 //! - **Eigen subnet (on-link):** ARP-sweep via de gekozen adapter, plus Hikvision SADP en
-//!   ONVIF als multicast.
+//!   ONVIF als multicast en een Devantech-broadcast (relaiskaarten).
 //! - **Ander subnet (gerouteerd):** ARP en multicast komen niet door een router, dus daar
 //!   bepalen een ping en enkele TCP-poorten of een adres leeft.
 //!
@@ -13,9 +13,11 @@
 //! type terug, ook als multicast niet aankomt en ook door een router heen.
 //!
 //! Bewust "rustig": korte poortchecks en gerichte fingerprints (NX op 7001, intercoms via
-//! hun webpagina, ATS-identify op 5555/32000 alleen voor niet-camera's). Geen
+//! hun webpagina, Devantech op 17494 en ATS-identify op 5555/32000 alleen voor
+//! niet-camera's, plus één Devantech-broadcast op 30303). Geen
 //! poort-bruteforce, geen credential-tests.
 
+pub mod devantech;
 pub mod onvif;
 pub mod oui;
 pub mod probe;
@@ -35,6 +37,8 @@ const PORT_TIMEOUT: Duration = Duration::from_millis(400);
 const SADP_LISTEN: Duration = Duration::from_secs(3);
 /// Hoe lang we naar ONVIF-antwoorden op de multicast-probe luisteren.
 const ONVIF_LISTEN: Duration = Duration::from_millis(2500);
+/// Luistertijd voor antwoorden op de Devantech-broadcast (relaiskaarten).
+const DEVANTECH_LISTEN: Duration = Duration::from_millis(2500);
 /// Luistertijd voor de ONVIF-probes per adres: drie rondes met een seconde ertussen, want
 /// de eerste ronde valt deels weg zolang Windows de buren nog niet via ARP kent.
 const ONVIF_UNICAST_LISTEN: Duration = Duration::from_millis(3500);
@@ -217,6 +221,14 @@ where
         listeners.push(thread::spawn(move || {
             onvif::discover(iface, ONVIF_LISTEN, move |dev| ev(ScanEvent::Device(dev)));
         }));
+        // Devantech-relaiskaarten antwoorden op een broadcast, ook vanaf hun noodadres
+        // in een ander subnet.
+        let ev = Arc::clone(&on_event);
+        let range = hosts.clone();
+        listeners.push(thread::spawn(move || {
+            let in_range = |ip: Ipv4Addr| range.contains(&ip);
+            devantech::discover(iface, DEVANTECH_LISTEN, in_range, |dev| ev(ScanEvent::Device(dev)));
+        }));
         // SADP-antwoorden komen als multicast binnen en hebben de inkomende firewallregel
         // van de installer nodig; een exe op een andere plek heeft die niet.
         let ev = Arc::clone(&on_event);
@@ -340,9 +352,9 @@ where
 ///
 /// Slimme volgorde: NX op 7001, dan intercoms (vóór de cameraclassificatie, want een 2N
 /// heeft ook RTSP open en zou anders "camera, merk onbekend" worden), dan camera/NVR
-/// (cameramerk via OUI of RTSP-poort 554). De duurdere ATS-alarmprobe (5555/32000) draaien
-/// we **alleen** als het apparaat géén camera/NVR is - zo sturen we nooit een ATS-packet
-/// naar camera's.
+/// (cameramerk via OUI of RTSP-poort 554). De Devantech-probe (17494) en de duurdere
+/// ATS-alarmprobe (5555/32000) draaien we **alleen** als het apparaat géén camera/NVR is -
+/// zo sturen we nooit zo'n packet naar camera's.
 fn enrich(iface: Ipv4Addr, ip_addr: &str, mac: Option<&str>) -> DeviceInfo {
     let device = |brand: Option<String>, rank: u8, is_camera: bool, detail, web_url| DeviceInfo {
         ip: ip_addr.to_string(),
@@ -377,7 +389,14 @@ fn enrich(iface: Ipv4Addr, ip_addr: &str, mac: Option<&str>) -> DeviceInfo {
         return device(camera_brand, rank::OUI, true, None, url);
     }
 
-    // Geen camera → kandidaat-alarmpaneel. ATS-identify (Aritech/Carrier) op poort 5555,
+    // Geen camera → misschien een Devantech-relaiskaart (TCP 17494, alleen lezen).
+    if let Some((model, detail)) = devantech::fingerprint(iface, ip_addr) {
+        let mut dev = device(Some(devantech::BRAND.to_string()), rank::FINGERPRINT, false, Some(detail), url);
+        dev.model = Some(model);
+        return dev;
+    }
+
+    // Geen camera of relaiskaart → kandidaat-alarmpaneel. ATS-identify (Aritech/Carrier) op poort 5555,
     // fallback 32000: type/generatie/firmware op regel 2, paneelnaam op regel 3 (detail).
     if let Some((label, panel_name)) = probe::ats_fingerprint(iface, ip_addr) {
         return device(Some(label), rank::FINGERPRINT, false, Some(panel_name), url);

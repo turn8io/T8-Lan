@@ -9,7 +9,7 @@ Ontwikkeld door **Turn8.io** - *improving saves time*.
 
 ## ⬇️ Download
 
-### ▶︎ [Download T8-Lan voor Windows](https://github.com/turn8io/T8-Lan/releases/download/v0.6.0/T8-Lan-v0.6-setup.exe)
+### ▶︎ [Download T8-Lan voor Windows](https://github.com/turn8io/T8-Lan/releases/download/v0.6.1/T8-Lan-v0.6-setup.exe)
 
 Klik op de link hierboven - de installer (`T8-Lan-v0.6-setup.exe`) wordt **meteen
 gedownload**. Dubbelklik en installeer. Klaar - verder hoef je niets met GitHub te doen.
@@ -64,6 +64,9 @@ numerieke volgorde.
 - **Intercoms**, zonder inloggen: **2N** (type, firmware en serienummer via het open
   `/api/system/info`) en **Zenitel/Stentofon** (merk en firmware uit de StationWeb-loginpagina);
   met het MAC-adres als vangnet voor beide merken.
+- **Devantech-relaiskaarten** (Robot Electronics ETH002): type, hardware en firmware via
+  TCP **17494** (alleen uitlezen). Een broadcast op UDP **30303** vindt ook een kaart op
+  zijn noodadres 192.168.0.200 buiten je eigen subnet.
 - Apparaten met een webinterface krijgen een **geel webicoon** en open je met een klik in
   de browser; per IP is er een knop om het adres te **kopiëren** of direct te **pingen**.
 

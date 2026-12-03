@@ -1,0 +1,7 @@
+Gebouwd:    2026-12-03 19:15 (lokale tijd)
+Versie:     0.6.1
+Bestand:    T8-Lan-v0.6-setup.exe
+SHA-256:    a2404b9de29e2324d2ed062b90a44d84e94c185c36b2adf064cceac234b738d7
+Getekend:   Turn8.io BV (Azure Trusted Signing)
+Wijzigingen: Netwerkscan herkent Devantech-relaiskaarten (ETH002), ook op het noodadres 192.168.0.200; beveiligingsupdates url en cookie
+
