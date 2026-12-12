@@ -51,14 +51,18 @@ vrij=$(df -BG /c | awk 'NR==2{gsub("G","",$4);print $4}')
 [ "$vrij" -ge 100 ] || rood "C: heeft nog maar $vrij GB vrij (minimaal 100)"
 mkdir "$SLOT" 2>/dev/null || rood "er loopt al een andere bouw (slot $SLOT; is hij oud en leeg, dan rmdir)"
 trap 'rmdir "$SLOT" 2>/dev/null' EXIT
-export CARGO_TARGET_DIR="$(m "$BOUWWORTEL")/target" npm_config_cache="$(m /p/bouw)/npm-cache" CARGO_INCREMENTAL=0
+export npm_config_cache="$(m /p/bouw)/npm-cache" CARGO_INCREMENTAL=0
 
 # 2. schone kopie van HEAD
 rm -rf "$SCHOON"; mkdir -p "$SCHOON"
-git -C "$PM" archive HEAD "${ARCHIEFPADEN[@]}" | tar -x -C "$SCHOON" 2>/dev/null || rood "git archive van HEAD mislukte"
+# -m: verse tijdstempels, zodat cargo nooit uitvoer van een oudere rit in de target voor deze bron aanziet (12-12-2026,
+# data/testscripts-gedeelde-map-2026-12-11.md in T8-Updatecheck; zelfde reparatie als Teamaet c73b3bb9).
+git -C "$PM" archive HEAD "${ARCHIEFPADEN[@]}" | tar -x -m -C "$SCHOON" 2>/dev/null || rood "git archive van HEAD mislukte"
 # WERKMAPPEN: mappen waarvan de bron niet (helemaal) in git staat; de bestanden uit de werkmap gaan erbij, behalve het lockbestand
-for d in "${WERKMAPPEN[@]}"; do tar -C "$PM/$d" --exclude=target --exclude=Cargo.lock --exclude=.git -cf - . | tar -C "$SCHOON/$d" -xf - || rood "werkmap $d kopieren mislukte"; done
+for d in "${WERKMAPPEN[@]}"; do tar -C "$PM/$d" --exclude=target --exclude=Cargo.lock --exclude=.git -cf - . | tar -C "$SCHOON/$d" -m -xf - || rood "werkmap $d kopieren mislukte"; done
 TAK=$(git -C "$PM" branch --show-current); KOP=$(git -C "$PM" rev-parse HEAD)
+# Een target per tak: twee takken delen nooit bouwuitvoer.
+export CARGO_TARGET_DIR="$(m "$BOUWWORTEL")/target-$(printf %s "${TAK:-los}" | tr -c 'A-Za-z0-9._-' _)"
 echo "schone kopie van $TAK ${KOP:0:7}"
 for d in "${CARGOMAPPEN[@]}"; do cp "$SCHOON/$d/Cargo.lock" "$BOUWWORTEL/voor-$(echo "$d" | tr '/' '_').lock"; done
 
