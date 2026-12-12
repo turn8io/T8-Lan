@@ -2,5 +2,5 @@
 # controleren of de kopieen gelijk blijven aan de bron (gereedschap-controle.sh). Niet met de hand wijzigen.
 # Formaat: <sha256>  <bestand>  <herkomst in T8-Servers (T8-Updatecheck)>
 datum: 2026-12-12
-69f9dd2635d2822cbb0261cb11ff34fe680943426b8a0489bbdaa31d33357788  cargo_leeftijd.py  proefstraat/cargo_leeftijd.py
+1d8732372637bdbf294114314542eb1d77022551d82c13a89b5c860a6fc5739d  cargo_leeftijd.py  proefstraat/cargo_leeftijd.py
 8417239d073be2d696691d6255aa970262648b6713376d12b4b5c34428423554  windows-straat.sh  proefstraat/windows-straat.sh

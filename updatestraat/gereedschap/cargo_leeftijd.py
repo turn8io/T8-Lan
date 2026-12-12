@@ -82,11 +82,13 @@ def ouders_terug(pad: Path, map_: Path, naam: str, v: str, voor: dict) -> bool:
         if not str(p.get("source", "")).startswith("registry+"):
             continue
         vraagt = any(x == naam or x.startswith(naam + " ") for x in p.get("dependencies", []))
-        oud = sorted((x for x in voor.get(p["name"], set()) if compatibel(x, p["version"])), key=vers)
-        if vraagt and oud and p["version"] not in voor.get(p["name"], set()):
-            if cargo(map_, "update", "-p", f"{p['name']}@{p['version']}", "--precise", oud[-1])[0] == 0:
-                print(f"te jong: {naam} {v} gevraagd door {p['name']} {p['version']}, teruggezet naar {oud[-1]}")
-                gelukt = True
+        oud = sorted(voor.get(p["name"], set()), key=vers, reverse=True)
+        if vraagt and oud and p["version"] not in oud:
+            for x in oud:  # de nieuwste oude versie die cargo accepteert
+                if cargo(map_, "update", "-p", f"{p['name']}@{p['version']}", "--precise", x)[0] == 0:
+                    print(f"te jong: {naam} {v} gevraagd door {p['name']} {p['version']}, teruggezet naar {x}")
+                    gelukt = True
+                    break
     return gelukt
 
 
@@ -117,6 +119,8 @@ def main() -> int:
     if "--volg" in args:
         return volg(map_, Path(args[args.index("--volg") + 1]))
     dagen = int(args[args.index("--dagen") + 1]) if "--dagen" in args else 7
+    if dagen < 7:  # 7-dagenregel zonder uitzondering (Manager 11-12): --dagen mag strenger, nooit korter
+        sys.exit(f"--dagen {dagen} is korter dan 7: niet toegestaan")
     alleen = [a.split("=", 1) for a in args[args.index("--alleen") + 1:] if "=" in a and not a.startswith("--")] if "--alleen" in args else []
     # "minstens 7 volle dagen oud" zoals de lijst van T8-Servers het telt: de publicatiedag plus 7 volle dagen erna (29-11 mag mee vanaf 7-12)
     grens = datetime.combine((datetime.now(timezone.utc) - timedelta(days=dagen)).date(), datetime.min.time(), timezone.utc)
@@ -134,14 +138,14 @@ def main() -> int:
     houdvast = args[args.index("--houdvast") + 1] if "--houdvast" in args else ""
     familie = args[args.index("--familie") + 1:] if "--familie" in args else []
     if familie:
-        namen = [n for n in familie if n in voor]
-        code, uit = cargo(map_, "update", *[x for n in namen for x in ("-p", n)])
+        specs = [f"{n}@{v}" for n in familie for v in voor.get(n, ())]
+        code, uit = cargo(map_, "update", *[x for sp in specs for x in ("-p", sp)])
         if code:
             return terug(uit.strip()[-300:])
     elif houdvast and not alleen:
         # alles bijwerken behalve de crates die het patroon raakt (een stel dat alleen samen omhoog kan, zoals tauri met gtk)
-        namen = [n for n in voor if not re.search(houdvast, n)]
-        code, uit = cargo(map_, "update", *[x for n in namen for x in ("-p", n)])
+        specs = [f"{n}@{v}" for n, vs in voor.items() if not re.search(houdvast, n) for v in vs]  # naam@versie: sommige crates staan er twee keer in
+        code, uit = cargo(map_, "update", *[x for sp in specs for x in ("-p", sp)])
         if code:
             return terug(uit.strip()[-300:])
     elif alleen:
