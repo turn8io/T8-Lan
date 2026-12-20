@@ -1,6 +1,6 @@
 use std::ffi::c_void;
-use windows::core::GUID;
-use windows::Win32::Foundation::{BOOL, HANDLE};
+use windows::core::{BOOL, GUID};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::NetworkManagement::WiFi::{
     wlan_intf_opcode_current_connection, wlan_intf_opcode_hosted_network_capable,
     wlan_interface_state_connected, WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory,
