@@ -12,7 +12,9 @@ default-run = "T8-Lan"
 
 [lib]
 name = "t8_lan_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Alleen rlib: het programma gebruikt de bibliotheek zelf; een DLL of statische bibliotheek is alleen nodig voor een
+# mobiele app. De DLL brak de testbouw op Linux (windows-gnu: "export ordinal too large"), 25-12-2026.
+crate-type = ["rlib"]
 
 # De uitvoerbare heet bewust "T8-Lan.exe" (niet "t8-lan.exe", de packagenaam):
 # zo matchen de installer-hooks (scheduled task, firewallregel, taskkill) en de
