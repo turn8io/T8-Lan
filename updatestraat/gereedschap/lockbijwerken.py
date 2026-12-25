@@ -191,6 +191,47 @@ def lockversies(lock: Path) -> dict[str, set[str]]:
     return uit
 
 
+def vaste_fouten(lock: Path) -> dict[tuple[str, str, str], str]:
+    """{(pad van de vrager, naam, geeiste versie): pad in het lock} waar een exact geeiste afhankelijkheid een andere versie heeft of
+    ontbreekt (dan is het pad leeg)
+    (playwright 1.66.0 eist playwright-core 1.66.0, het lock had 1.65.1; vondst van Drielingmoeder, 25-12-2026)."""
+    pakketten, uit = json.loads(lock.read_text(encoding="utf-8"))["packages"], {}
+    for pad, p in pakketten.items():
+        for naam, eis in {**p.get("dependencies", {}), **p.get("optionalDependencies", {})}.items():
+            if not re.fullmatch(r"\d+\.\d+\.\d+[\w.\-+]*", eis):
+                continue
+            map_ = pad  # zoeken zoals node: eerst in de eigen node_modules, dan steeds een map hoger
+            while (plek := (map_ + "/" if map_ else "") + "node_modules/" + naam) not in pakketten and map_:
+                map_ = map_.rpartition("/")[0]
+            if plek not in pakketten:
+                if naam not in p.get("optionalDependencies", {}):  # optioneel mag ontbreken
+                    uit[(pad, naam, eis)] = ""
+            elif not pakketten[plek].get("link") and pakketten[plek].get("version") != eis:
+                uit[(pad, naam, eis)] = plek
+    return uit
+
+
+def _vaste_herstellen(map_: Path, lock: Path, npm: str, tijd: Tijd, eerder: set) -> None:
+    """Haalt verkeerd gekoppelde zusterpakketten en hun vrager uit het lock en laat npm ze opnieuw kiezen (alleen het zusterpakket
+    weghalen is niet genoeg: npm vult het dan niet aan, getoetst 25-12-2026). Blijft er een nieuwe fout over die geen
+    bewuste override is, dan een LijstFout: liever niets bijwerken dan een half stel."""
+    bewust = json.dumps(json.loads((map_ / "package.json").read_text(encoding="utf-8")).get("overrides", {}))
+    fout = {k: plek for k, plek in vaste_fouten(lock).items() if f'"{k[1]}"' not in bewust}  # een override wijkt met opzet af
+    if not fout:
+        return
+    data = json.loads(lock.read_text(encoding="utf-8"))
+    for plek in {*fout.values(), *(pad for pad, _, _ in fout)}:
+        if "node_modules/" in plek:  # de hoofdmap en werkmappen zelf blijven staan
+            data["packages"].pop(plek)
+    lock.write_text(json.dumps(data, indent=2, ensure_ascii=False) + NL, encoding="utf-8")
+    code, uit = lokaal(npm, map_, tijd, 300)
+    if code != 0:
+        raise LijstFout(f"vaste afhankelijkheden herstellen mislukt: {foutregels(uit, 3)}")
+    over = [f"{pad or 'hoofdmap'} eist {n} {eis}" for pad, n, eis in vaste_fouten(lock) if (pad, n, eis) not in eerder and f'"{n}"' not in bewust]
+    if over:
+        raise LijstFout("vaste afhankelijkheden kloppen niet in het lock: " + "; ".join(over[:10]))
+
+
 def _spec(spec: str, doel: str) -> str:
     """De spec in package.json bij de doelversie: exact blijft exact, een bereik blijft staan zolang de doelversie erin valt."""
     if re.fullmatch(r"\d[\w.\-+]*", spec):
@@ -288,6 +329,7 @@ def toepassen(naam: str, map_: Path, lock: Path, updates: list[dict], tijd: Tijd
     if naam not in ("package-lock.json", "pnpm-lock.yaml", "Cargo.lock"):
         return [], [f"{u['naam']}: lockbestand {naam} wordt niet ondersteund" for u in updates]
     voor = lockversies(lock)
+    vaste_eerder = set(vaste_fouten(lock)) if naam == "package-lock.json" else set()
     rc, pakket = map_ / ".npmrc", map_ / "package.json"
     bewaard = {p: p.read_bytes() for p in (lock, pakket, rc) if p.exists()}
     mislukt: dict[str, str] = {}
@@ -298,9 +340,11 @@ def toepassen(naam: str, map_: Path, lock: Path, updates: list[dict], tijd: Tijd
             # --before: wat npm bij het gelijktrekken zelf nog kiest (een lock dat achterloopt op package.json) is ook minstens
             # 7 dagen oud; zonder dit kwam er jonge bijvangst mee en ging het hele lockbestand terug (vandeven.ai, 5-12-2026).
             grens = (datetime.now(timezone.utc).date() - timedelta(days=WACHTDAGEN)).strftime("%Y-%m-%dT00:00:00Z")   # D+8 op datum
-            code, uit = lokaal(f"npm install --package-lock-only --ignore-scripts --no-audit --no-fund --before={grens}", map_, tijd, 300)
+            npm = f"npm install --package-lock-only --ignore-scripts --no-audit --no-fund --before={grens}"
+            code, uit = lokaal(npm, map_, tijd, 300)
             if code != 0:
                 raise LijstFout(f"npm install --package-lock-only mislukt: {foutregels(uit, 3)}")
+            _vaste_herstellen(map_, lock, npm, tijd, vaste_eerder)
             na = lockversies(lock)
             for u in updates:  # npm zette het terug omdat een ander pakket de oude reeks eist: dat ene pakket niet, de rest wel
                 if u["naam"] not in mislukt and u["versie"] in na.get(u["naam"], set()):
