@@ -5,7 +5,9 @@ Werkwijze: 1. `cargo update` (alles, binnen de eisen van Cargo.toml: geen majors
            2. van elk pakket dat veranderde de publicatiedatum bij crates.io nakijken;
            3. is een versie jonger dan 7 dagen, dan met `cargo update -p naam@huidig --precise <nieuwste oude>` terug naar de
               nieuwste compatibele versie die oud genoeg is (of de versie van voor de update); herhalen tot niets te jong is;
-           4. lukt dat niet, dan gaat het lockbestand terug en volgt exitcode 1.
+           4. lukt dat niet, dan vanaf het oude lockbestand elke crate apart naar de nieuwste versie die oud genoeg is, en terug
+              als er iets te jongs meekomt (stuk_voor_stuk; 25-12-2026, vondst van Drielingmoeder bij T8-LAN);
+           5. bij --alleen en --familie geen stap 4: dan gaat het lockbestand terug en volgt exitcode 1.
 Gebruik:  py cargo_leeftijd.py <map met Cargo.toml> [--alleen naam=versie ... | --familie naam ... | --houdvast regex] [--dagen 7]
   zonder --alleen en --familie: alles bijwerken (met --houdvast <regex>: alles behalve de crates waarvan de naam bij de regex past). Met --familie: alleen die crates en wat ze nodig hebben, naar de nieuwste
   versie (nodig voor een samenhangend stel zoals tauri, tao, wry, muda, tray-icon, die elkaars versie eisen). Met --alleen: alleen die gerichte updates (`cargo update -p naam --precise versie`), met leeftijdscontrole.
@@ -21,9 +23,10 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-UA = "updatestraat/1 (b.ven@turn8.io)"
+UA = "updatestraat/1"  # zonder persoonsgegevens (25-12-2026)
 CACHE = Path(r"P:\bouw\tmp\crates-datums.json")  # gedeeld tussen projecten; alleen publicatiedata, die veranderen niet
 _cache: dict = {}
+_vers: set[str] = set()  # in deze rit opgehaald
 _laatste = 0.0
 
 
@@ -37,10 +40,11 @@ def compatibel(a: str, b: str) -> bool:
     return x[0] == y[0] and (x[0] != 0 or x[1] == y[1])
 
 
-def datums(naam: str) -> dict[str, tuple[datetime, bool]]:
-    """{versie: (publicatiedatum, ingetrokken)} van een crate, 1 verzoek per seconde."""
+def datums(naam: str, versie: str = "") -> dict[str, tuple[datetime, bool]]:
+    """{versie: (publicatiedatum, ingetrokken)} van een crate, 1 verzoek per seconde. Staat `versie` niet in de bewaarde lijst, dan
+    is die lijst verouderd en wordt hij opnieuw opgehaald (eerder telde zo'n versie onterecht als te jong)."""
     global _laatste
-    if naam not in _cache:
+    if naam not in _cache or (versie and versie not in _cache[naam] and naam not in _vers):
         wacht = 1.1 - (time.time() - _laatste)
         if wacht > 0:
             time.sleep(wacht)
@@ -55,6 +59,7 @@ def datums(naam: str) -> dict[str, tuple[datetime, bool]]:
         else:
             raise SystemExit(f"crates.io niet bereikbaar voor {naam}")
         _laatste = time.time()
+        _vers.add(naam)
         _cache[naam] = {v["num"]: [v["created_at"], v["yanked"]] for v in data["versions"]}
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         CACHE.write_text(json.dumps(_cache), encoding="utf-8")
@@ -90,6 +95,28 @@ def ouders_terug(pad: Path, map_: Path, naam: str, v: str, voor: dict) -> bool:
                     gelukt = True
                     break
     return gelukt
+
+
+def stuk_voor_stuk(map_: Path, pad: Path, voor: dict, namen: list[str], grens: datetime) -> int:
+    """Vanaf het oude lockbestand elke crate apart naar de nieuwste versie die oud genoeg is. Komt er iets te jongs mee of weigert
+    cargo, dan gaat die ene stap terug. Meerdere rondes, want de ene crate kan pas omhoog na de andere."""
+    def te_jong() -> bool:
+        return any((d := datums(n, v).get(v)) is None or d[0] > grens for n, vs in lock(pad).items() for v in vs - voor.get(n, set()))
+    for _ in range(4):
+        klaar = 0
+        for naam in namen:
+            for v in sorted(lock(pad).get(naam, ()), key=vers):
+                kand = [k for k, (dat, weg) in datums(naam).items()
+                        if not weg and dat <= grens and "-" not in k and compatibel(k, v) and vers(k) > vers(v)]
+                for k in sorted(kand, key=vers, reverse=True)[:3]:
+                    stand = pad.read_bytes()
+                    if cargo(map_, "update", "-p", f"{naam}@{v}", "--precise", k)[0] == 0 and not te_jong():
+                        klaar += 1
+                        break
+                    pad.write_bytes(stand)
+        if klaar == 0:
+            break
+    return sum(lock(pad).get(n) != voor.get(n) for n in namen)
 
 
 def volg(map_: Path, doel: Path) -> int:
@@ -132,9 +159,23 @@ def main() -> int:
 
     def terug(reden: str) -> int:
         pad.write_bytes(oud_tekst)
+        if not alleen and not familie and gestart:
+            print(f"alles tegelijk lukt niet ({reden}); nu crate voor crate ({len(namen)} kandidaten)")
+            print(f"crate voor crate: {stuk_voor_stuk(map_, pad, voor, namen, grens)} bijgewerkt")
+            return verschil()
         print(f"MISLUKT, lockbestand teruggezet: {reden}")
         return 1
 
+    def verschil() -> int:
+        nu = lock(pad)
+        for naam in sorted(set(nu) | set(voor)):
+            a, b = sorted(voor.get(naam, ())), sorted(nu.get(naam, ()))
+            if a != b:
+                print(f"bijgewerkt {naam}: {', '.join(a) or '-'} -> {', '.join(b) or '-'}")
+        return 0
+
+    namen: list[str] = []
+    gestart = False  # pas crate voor crate als de gewone cargo update zelf lukte
     houdvast = args[args.index("--houdvast") + 1] if "--houdvast" in args else ""
     familie = args[args.index("--familie") + 1:] if "--familie" in args else []
     if familie:
@@ -160,12 +201,14 @@ def main() -> int:
         if code:
             return terug(uit.strip()[-300:])
 
+    gestart = True
+    namen = sorted(n for n, vs in lock(pad).items() if n in voor and vs != voor[n])  # wat de gewone weg wilde bijwerken
     for ronde in range(60):
         nu = lock(pad)
         te_jong = []
         for naam, versies in nu.items():
             for v in versies - voor.get(naam, set()):
-                d = datums(naam).get(v)
+                d = datums(naam, v).get(v)
                 if d is None or d[0] > grens:
                     te_jong.append((naam, v, d[0] if d else None))
         if not te_jong:
@@ -193,12 +236,7 @@ def main() -> int:
     else:
         return terug("te jonge versies bleven terugkomen")
 
-    nu = lock(pad)
-    for naam in sorted(set(nu) | set(voor)):
-        a, b = sorted(voor.get(naam, ())), sorted(nu.get(naam, ()))
-        if a != b:
-            print(f"bijgewerkt {naam}: {', '.join(a) or '-'} -> {', '.join(b) or '-'}")
-    return 0
+    return verschil()
 
 
 if __name__ == "__main__":
