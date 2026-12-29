@@ -1,40 +1,24 @@
+//! Het IPv4-adres van een kaart instellen zonder de dienst (netsh), met de meldingen in gewone taal
+//! voor tekst uit het venster, en een ARP-vraag wie een adres al heeft.
+
+use super::address::{self, Fault};
 use super::netsh;
 use std::net::Ipv4Addr;
 
-/// Het masker bij een prefix: 24 wordt 255.255.255.0.
-pub fn mask_of(prefix: u32) -> Ipv4Addr {
-    let bits = 32u32.checked_sub(prefix).and_then(|hosts| u32::MAX.checked_shl(hosts));
-    Ipv4Addr::from(bits.unwrap_or(0))
-}
+pub use super::address::{host_bits, mask_of};
 
-/// Het deel van een adres dat binnen het netwerk vrij is, als getal (255.255.255.0 wordt 255).
-/// `None` als het masker geen rij enen en dan nullen is.
-pub fn host_bits(mask: Ipv4Addr) -> Option<u32> {
-    let bits = !u32::from(mask);
-    (bits & bits.wrapping_add(1) == 0).then_some(bits)
-}
-
-/// Controleer een vast adres voordat het de kaart op gaat. Windows neemt ook onzin aan, en
-/// dan is de kaart onbereikbaar tot iemand hem met de hand herstelt.
+/// Als [`address::check_static`], voor tekst uit het venster en met een melding in gewone taal.
 pub fn check_static(ip: &str, mask: &str) -> Result<(), String> {
     let addr: Ipv4Addr = ip.parse().map_err(|_| bad_ip(ip))?;
     let mask_addr: Ipv4Addr = mask.parse().map_err(|_| bad_mask(mask))?;
-    // Met plek voor minstens twee apparaten, maar niet het hele internet.
-    let host_bits = host_bits(mask_addr)
-        .filter(|bits| (3..u32::MAX).contains(bits))
-        .ok_or_else(|| bad_mask(mask))?;
-    let host = u32::from(addr) & host_bits;
-    let first = addr.octets()[0];
-    if first == 0 || first == 127 || first >= 224 {
-        return Err(bad_ip(ip));
-    }
-    if host == 0 || host == host_bits {
-        return Err(say!(
+    address::check_static(addr, mask_addr).map_err(|fault| match fault {
+        Fault::Address => bad_ip(ip),
+        Fault::Mask => bad_mask(mask),
+        Fault::Edge => say!(
             "{ip} is het eerste of laatste adres van het subnet. Kies een adres daartussen.",
             "{ip} is the first or last address of the subnet. Choose an address in between."
-        ));
-    }
-    Ok(())
+        ),
+    })
 }
 
 pub fn bad_ip(ip: &str) -> String {
@@ -74,13 +58,7 @@ pub fn set_static(adapter: &str, ip: &str, subnet: &str, gateway: &str) -> Resul
 /// dan aan een los netwerk of een directe kabel, en mag de internetroute van de pc (via
 /// WiFi of een tweede kaart) niet kapen.
 pub fn set_static_no_gateway(adapter: &str, ip: &str, subnet: &str) -> Result<(), String> {
-    let name = format!("name={adapter}");
-    let addr = format!("addr={ip}");
-    let mask = format!("mask={subnet}");
-    set_address(&[
-        "interface", "ipv4", "set", "address",
-        &name, "source=static", &addr, &mask, "gateway=none",
-    ])
+    set_static(adapter, ip, subnet, "none")
 }
 
 pub fn set_dhcp(adapter: &str) -> Result<(), String> {
@@ -133,14 +111,13 @@ pub fn claim_static_no_gateway(adapter: &str, ip: &str, subnet: &str) -> Result<
 pub fn check_ip_conflict(ip: &str, src: Option<Ipv4Addr>) -> Result<Option<String>, String> {
     use windows::Win32::NetworkManagement::IpHelper::SendARP;
 
-    let parsed: Ipv4Addr = ip
-        .parse()
-        .map_err(|_| bad_ip(ip))?;
+    let parsed: Ipv4Addr = ip.parse().map_err(|_| bad_ip(ip))?;
     let dest_ip: u32 = u32::from_le_bytes(parsed.octets());
 
     let mut mac_buf = [0u8; 8];
     let mut mac_len: u32 = 6;
 
+    // SAFETY: Windows schrijft hooguit `mac_len` bytes, en `mac_buf` is groter.
     let result = unsafe {
         SendARP(
             dest_ip,
@@ -160,15 +137,6 @@ pub fn check_ip_conflict(ip: &str, src: Option<Ipv4Addr>) -> Result<Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn masks() {
-        assert_eq!(mask_of(24), Ipv4Addr::new(255, 255, 255, 0));
-        assert_eq!((mask_of(0), mask_of(32)), (Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST));
-        assert_eq!(host_bits(mask_of(24)), Some(255));
-        assert_eq!((host_bits(mask_of(0)), host_bits(mask_of(32))), (Some(u32::MAX), Some(0)));
-        assert_eq!(host_bits(Ipv4Addr::new(255, 0, 255, 0)), None);
-    }
 
     #[test]
     fn static_address_and_mask_must_make_sense() {

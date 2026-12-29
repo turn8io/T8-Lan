@@ -52,7 +52,7 @@ export default function DnsTab() {
               dnsAlive === null ? "" : dnsAlive ? "tab__dot--ok" : "tab__dot--err"
             } dns-health__dot`}
           />
-          {target ?? "-"}
+          {target ? t("dns.test").replace("{ip}", target) : "-"}
         </span>
         <span className="mono dns-health__rtt">
           {target == null
@@ -68,14 +68,14 @@ export default function DnsTab() {
       {/* One tile: toggle, preset, and the two editable DNS servers.
           A 2-column grid keeps all controls the exact same width. */}
       <div className="dns-grid">
-        <span className="status-line__key">{t("dns.toggle")}</span>
-        <span className="dns-toggle-cell">
+        <div className="dns-toggle-row">
+          <span className="status-line__key">{t("dns.toggle")}</span>
           <Toggle
             on={dns.apply_on_switch}
             onChange={() => update({ apply_on_switch: !dns.apply_on_switch })}
             aria-label={t("dns.toggle")}
           />
-        </span>
+        </div>
 
         <span className="status-line__key">{t("dns.preset")}</span>
         <Select
@@ -102,6 +102,7 @@ export default function DnsTab() {
           onSave={(v) => setServer({ custom_secondary: v })}
         />
       </div>
+      <p className="hint">{t("dns.note")}</p>
     </section>
   );
 }

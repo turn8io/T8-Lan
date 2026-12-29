@@ -1,7 +1,9 @@
+mod file;
+mod folder;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -23,8 +25,6 @@ pub struct Settings {
     #[serde(default)]
     pub recent_ips_by_adapter: HashMap<String, Vec<RecentIp>>,
     #[serde(default)]
-    pub ping: PingSettings,
-    #[serde(default)]
     pub window: Option<WindowPos>,
     #[serde(default = "default_true")]
     pub global_hotkey_enabled: bool,
@@ -43,6 +43,9 @@ pub struct Settings {
     /// bedoeld als altijd-aanwezige tray-tool.
     #[serde(default = "default_true")]
     pub autostart: bool,
+    /// Voor welke rest van een vorige keer we al om een beheerder vroegen; dat doen we een keer.
+    #[serde(default)]
+    pub restore_asked: Option<String>,
     #[serde(default)]
     pub dhcp: DhcpSettings,
     /// UI-taal: "auto" (Windows-weergavetaal) of een vaste code (nl, en, de, fr, it, es).
@@ -54,56 +57,54 @@ pub struct Settings {
     pub update_snooze_version: Option<String>,
     #[serde(default)]
     pub update_snooze_remaining: u32,
+    /// Een assistent mag T8-Lan bedienen (MCP). Alleen in het venster aan of uit te zetten.
+    #[serde(default)]
+    pub mcp_enabled: bool,
+    /// Bij elke ingrijpende stap van een assistent eerst vragen in het venster. Alleen in het venster.
+    #[serde(default = "default_true")]
+    pub mcp_ask: bool,
 }
 
 fn default_language() -> String {
     "auto".to_string()
 }
 
-/// Instellingen van de ingebouwde DHCP-server (tab "DHCP").
+/// Instellingen van de ingebouwde DHCP-server (tab "DHCP"). Een ontbrekend veld krijgt de waarde
+/// uit `Default`; dat is de enige plek waar de standaarden staan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DhcpSettings {
     /// Statisch IP dat de eigen adapter krijgt zolang de server draait.
-    #[serde(default = "default_dhcp_server_ip")]
     pub server_ip: String,
-    #[serde(default = "default_subnet")]
     pub subnet: String,
     /// Eerste adres van de uitgifte-pool.
-    #[serde(default = "default_dhcp_pool_start")]
     pub pool_start: String,
     /// Aantal adressen in de pool (scope).
-    #[serde(default = "default_dhcp_pool_size")]
     pub pool_size: u32,
-    #[serde(default = "default_dhcp_lease_secs")]
     pub lease_secs: u32,
     /// WiFi-hotspot met de DHCP-server erachter: netwerknaam, WPA2-wachtwoord en de kaart.
-    #[serde(default = "default_hotspot_ssid")]
     pub hotspot_ssid: String,
-    #[serde(default = "default_hotspot_password")]
     pub hotspot_password: String,
     /// Friendly name van de WiFi-kaart voor de hotspot; `None` laat Windows kiezen.
-    #[serde(default)]
     pub hotspot_adapter: Option<String>,
     /// DHCP-server meedraaien op de hotspot. Uit: apparaten gebruiken een vast IP in het
     /// subnet van `server_ip`, dat de hotspot-adapter dan nog steeds krijgt.
-    #[serde(default = "default_true")]
     pub hotspot_dhcp: bool,
     /// Internet delen via de hotspot: een WinNAT-regel voor het subnet. Ook live te
     /// wisselen; de DNS-voorkeur van de gebruiker wordt altijd al uitgedeeld.
-    #[serde(default)]
     pub hotspot_internet: bool,
 }
 
 impl Default for DhcpSettings {
     fn default() -> Self {
         Self {
-            server_ip: default_dhcp_server_ip(),
+            server_ip: "192.168.8.8".to_string(),
             subnet: default_subnet(),
-            pool_start: default_dhcp_pool_start(),
-            pool_size: default_dhcp_pool_size(),
-            lease_secs: default_dhcp_lease_secs(),
-            hotspot_ssid: default_hotspot_ssid(),
-            hotspot_password: default_hotspot_password(),
+            pool_start: "192.168.8.100".to_string(),
+            pool_size: 50,
+            lease_secs: 3600,
+            hotspot_ssid: "T8-Lan".to_string(),
+            hotspot_password: KNOWN_HOTSPOT_PASSWORD.to_string(),
             hotspot_adapter: None,
             hotspot_dhcp: true,
             hotspot_internet: false,
@@ -111,27 +112,8 @@ impl Default for DhcpSettings {
     }
 }
 
-fn default_hotspot_ssid() -> String {
-    "T8-Lan".to_string()
-}
 /// Staat in de openbare handleiding; de hotspot start er niet mee.
 pub const KNOWN_HOTSPOT_PASSWORD: &str = "T8online";
-fn default_hotspot_password() -> String {
-    KNOWN_HOTSPOT_PASSWORD.to_string()
-}
-
-fn default_dhcp_server_ip() -> String {
-    "192.168.8.8".to_string()
-}
-fn default_dhcp_pool_start() -> String {
-    "192.168.8.100".to_string()
-}
-fn default_dhcp_pool_size() -> u32 {
-    50
-}
-fn default_dhcp_lease_secs() -> u32 {
-    3600
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdapterRef {
@@ -175,12 +157,6 @@ pub struct RecentIp {
     pub last_used: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct PingSettings {
-    #[serde(default = "default_ping_target")]
-    pub target: String,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct WindowPos {
     pub x: i32,
@@ -208,9 +184,6 @@ fn default_subnet() -> String {
 fn default_gateway_mode() -> GatewayMode {
     GatewayMode::AutoFirst
 }
-fn default_ping_target() -> String {
-    "1.1.1.1".to_string()
-}
 fn default_true() -> bool {
     true
 }
@@ -232,9 +205,6 @@ impl Default for Settings {
             dns: DnsSettings::default(),
             recent_ips_by_adapter: HashMap::new(),
             scan_ranges: Vec::new(),
-            ping: PingSettings {
-                target: default_ping_target(),
-            },
             window: None,
             global_hotkey_enabled: true,
             hotkey_dhcp: default_hotkey_dhcp(),
@@ -242,15 +212,18 @@ impl Default for Settings {
             ssid_rules: Vec::new(),
             examples_seeded: false,
             autostart: true,
+            restore_asked: None,
             dhcp: DhcpSettings::default(),
             language: default_language(),
             update_snooze_version: None,
             update_snooze_remaining: 0,
+            mcp_enabled: false,
+            mcp_ask: true,
         }
     }
 }
 
-pub fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_config_dir()
@@ -265,19 +238,49 @@ pub fn load(app: &AppHandle) -> Result<Settings, String> {
 }
 
 fn read(app: &AppHandle) -> Result<Settings, String> {
-    let path = settings_path(app)?;
-    if !path.exists() {
-        return Ok(Settings::default());
+    file::read(&settings_path(app)?).map(|(settings, _)| migrate(settings))
+}
+
+/// Bij de start: was het bestand kapot, zet dan meteen iets goeds terug. `true` als dat zo was; de
+/// gebruiker hoort dat te weten.
+pub fn mend(app: &AppHandle) -> Result<bool, String> {
+    let (stored, state) = file::read(&settings_path(app)?)?;
+    let damaged = state.is_damaged();
+    if damaged || migrate(stored).dhcp.hotspot_password == KNOWN_HOTSPOT_PASSWORD {
+        let written = update(app, own_hotspot_password);
+        // Lukt alleen het eigen wachtwoord niet, dan geen melding over een kapot bestand: de
+        // hotspot vraagt dan zelf om een eigen wachtwoord.
+        if damaged {
+            written?;
+        }
     }
-    let raw = std::fs::read_to_string(&path).map_err(crate::text::unexpected)?;
-    serde_json::from_str::<Settings>(&raw)
-        .or_else(|e| {
-            // Bewaren, niet overschrijven: labels en regels zijn er vaak nog uit te halen.
-            eprintln!("settings.json kapot, terug naar de standaard: {e}");
-            let _ = std::fs::rename(&path, path.with_extension("kapot.json"));
-            Ok(Settings::default())
-        })
-        .map(migrate)
+    file::tidy(&settings_path(app)?);
+    Ok(damaged)
+}
+
+/// Staat er het wachtwoord uit de handleiding, dan krijgt deze pc er een eigen. Gebeurt bij de
+/// start, dus ook een nieuwe installatie kan de hotspot meteen aanzetten; het venster toont het.
+/// Een zelfgekozen wachtwoord blijft staan.
+fn own_hotspot_password(s: &mut Settings) {
+    if s.dhcp.hotspot_password == KNOWN_HOTSPOT_PASSWORD {
+        if let Some(password) = random_hotspot_password() {
+            s.dhcp.hotspot_password = password;
+        }
+    }
+}
+
+/// 60 bits uit de toevalsbron van Windows, als drie groepjes van vier, bijvoorbeeld
+/// `k7mp-2wqa-x9fd`. Zonder tekens die op elkaar lijken (geen l, o, 0 en 1), want het wordt
+/// overgetypt op een telefoon. `None` als Windows geen toeval geeft.
+fn random_hotspot_password() -> Option<String> {
+    use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+    // Precies 32 tekens, dus elke byte modulo 32 geeft elk teken even vaak.
+    const SIGNS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
+    let mut bytes = [0u8; 12];
+    // SAFETY: de buffer is van ons en leeft tot na de aanroep; geen algoritme-handle nodig.
+    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().ok()?;
+    let signs: Vec<char> = bytes.iter().map(|b| char::from(SIGNS[usize::from(b % 32)])).collect();
+    Some(signs.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-"))
 }
 
 /// Opgeslagen standaardwaarden uit een eerdere versie naar de huidige standaard. Alleen
@@ -286,7 +289,7 @@ fn read(app: &AppHandle) -> Result<Settings, String> {
 fn migrate(mut s: Settings) -> Settings {
     // 0.4.x leverde "turn8-lan" als hotspot-wachtwoord, 0.5.0 maakte dat "T8online".
     if s.dhcp.hotspot_password == "turn8-lan" {
-        s.dhcp.hotspot_password = default_hotspot_password();
+        s.dhcp.hotspot_password = KNOWN_HOTSPOT_PASSWORD.to_string();
     }
     s
 }
@@ -294,11 +297,11 @@ fn migrate(mut s: Settings) -> Settings {
 /// Lezen, wijzigen en schrijven als één stap. Het venster, het systeemvak en een lopende
 /// wissel schrijven allemaal; zonder slot overschrijft de een de wijziging van de ander.
 pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut settings = load(app)?;
-    change(&mut settings);
-    save(app, &settings)?;
+    let settings = file::update(&settings_path(app)?, |s| {
+        *s = migrate(s.clone());
+        change(s);
+    })?;
+    crate::text::follow(&settings.language);
     Ok(settings)
 }
 
@@ -306,14 +309,27 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
 /// die kan ouder zijn dan wat een wissel of het systeemvak intussen heeft bewaard.
 pub type Changes = serde_json::Map<String, serde_json::Value>;
 
-/// Voer `changes` door in de bewaarde instellingen en geef het geheel terug.
-pub fn change(app: &AppHandle, changes: Changes) -> Result<Settings, String> {
-    let mut outcome = Ok(());
-    let settings = update(app, |s| match merged(s, changes) {
-        Ok(new) => *s = new,
-        Err(e) => outcome = Err(e),
+/// Voer `changes` door in de bewaarde instellingen en geef het geheel terug. `None` als een van die
+/// velden niet meer is zoals in `was`: dan bewaarde een wissel er intussen iets in, en moet het
+/// venster zijn wijziging opnieuw maken.
+pub fn change(app: &AppHandle, changes: Changes, was: &Changes) -> Result<Option<Settings>, String> {
+    let mut outcome = Ok(true);
+    let settings = update(app, |s| {
+        outcome = still(s, was);
+        if outcome == Ok(true) {
+            match merged(s, changes) {
+                Ok(new) => *s = new,
+                Err(e) => outcome = Err(e),
+            }
+        }
     })?;
-    outcome.map(|()| settings)
+    outcome.map(|done| done.then_some(settings))
+}
+
+/// Staat elk veld uit `was` nog zo in `current`? Vergelijkt als JSON, zoals het venster ze stuurt.
+pub(crate) fn still(current: &Settings, was: &Changes) -> Result<bool, String> {
+    let all = serde_json::to_value(current).map_err(crate::text::unexpected)?;
+    Ok(was.iter().all(|(key, value)| all.get(key) == Some(value)))
 }
 
 fn merged(current: &Settings, changes: Changes) -> Result<Settings, String> {
@@ -328,32 +344,27 @@ fn merged(current: &Settings, changes: Changes) -> Result<Settings, String> {
     serde_json::from_value(all).map_err(crate::text::unexpected)
 }
 
-fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
-    write_json(&settings_path(app)?, settings)
-}
-
-fn not_saved(e: std::io::Error) -> String {
-    say!(
-        "T8-Lan kan zijn instellingen niet opslaan. Controleer of de schijf niet vol is. ({e})",
-        "T8-Lan cannot save its settings. Check that the disk is not full. ({e})"
-    )
-}
-
-/// Schrijf via een tijdelijk bestand, zodat een onderbreking nooit een half bestand achterlaat.
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(not_saved)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let raw = serde_json::to_string_pretty(value).map_err(crate::text::unexpected)?;
-    std::fs::write(&tmp, raw).map_err(not_saved)?;
-    std::fs::rename(&tmp, path).map_err(not_saved)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Een half DHCP-blok krijgt voor de rest dezelfde standaarden als een nieuw bestand.
+    #[test]
+    fn missing_dhcp_fields_get_the_defaults() {
+        let dhcp: DhcpSettings = serde_json::from_str(r#"{"pool_size": 20}"#).unwrap();
+        let mut want = serde_json::to_value(DhcpSettings::default()).unwrap();
+        want["pool_size"] = 20.into();
+        assert_eq!(serde_json::to_value(dhcp).unwrap(), want);
+        let none: Settings = serde_json::from_str(r#"{"version": 1}"#).unwrap();
+        assert_eq!(serde_json::to_value(none.dhcp).unwrap(), serde_json::to_value(DhcpSettings::default()).unwrap());
+    }
+
+    /// Tot 0.6.3 stond er een pingdoel in dat niemand las; een bestand van toen leest nog gewoon.
+    #[test]
+    fn a_file_with_the_old_ping_target_still_loads() {
+        let old: Settings = serde_json::from_str(r#"{"version": 1, "ping": {"target": "1.1.1.1"}}"#).unwrap();
+        assert!(!serde_json::to_value(old).unwrap().as_object().unwrap().contains_key("ping"));
+    }
 
     #[test]
     fn old_default_password_migrates_but_own_choice_stays() {
@@ -366,19 +377,58 @@ mod tests {
         assert_eq!(migrate(s).dhcp.hotspot_password, "eigen-keuze");
     }
 
+    #[test]
+    fn the_password_from_the_manual_becomes_one_of_this_pc() {
+        let mut s = Settings::default();
+        own_hotspot_password(&mut s);
+        let own = s.dhcp.hotspot_password.clone();
+        assert_ne!(own, KNOWN_HOTSPOT_PASSWORD);
+        assert!(crate::network::hotspot::check("T8-Lan", &own).is_ok(), "{own}");
+        // Een tweede keer verandert niets meer, en een eigen keuze blijft staan.
+        own_hotspot_password(&mut s);
+        assert_eq!(s.dhcp.hotspot_password, own);
+    }
+
+    #[test]
+    fn a_new_password_is_random_and_easy_to_type() {
+        let a = random_hotspot_password().unwrap();
+        let b = random_hotspot_password().unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 14);
+        let groups: Vec<&str> = a.split('-').collect();
+        assert_eq!(groups.len(), 3, "{a}");
+        assert!(groups.iter().all(|g| g.len() == 4 && g.chars().all(|c| c.is_ascii_alphanumeric() && !"lo01".contains(c))), "{a}");
+    }
+
     fn changes(raw: &str) -> Changes {
         serde_json::from_str(raw).unwrap()
     }
 
     #[test]
     fn a_change_leaves_every_other_setting_alone() {
-        let mut s = Settings::default();
-        s.update_snooze_remaining = 7;
-        s.subnet = "255.255.0.0".into();
+        let s = Settings { update_snooze_remaining: 7, subnet: "255.255.0.0".into(), ..Default::default() };
         let new = merged(&s, changes(r#"{"autostart": false}"#)).unwrap();
         assert!(!new.autostart);
         assert_eq!(new.update_snooze_remaining, 7);
         assert_eq!(new.subnet, "255.255.0.0");
+    }
+
+    /// Het venster las, een wissel zette er een adres bij, en dan pas bewaart het venster.
+    #[test]
+    fn a_change_based_on_something_old_is_noticed() {
+        let seen = Settings::default();
+        let field = |s: &Settings| {
+            let all = serde_json::to_value(s).unwrap();
+            Changes::from_iter([("recent_ips_by_adapter".to_string(), all["recent_ips_by_adapter"].clone())])
+        };
+        let mut now = seen.clone();
+        assert_eq!(still(&now, &field(&seen)), Ok(true));
+        now.autostart = false;
+        assert_eq!(still(&now, &field(&seen)), Ok(true), "een ander veld telt niet");
+        let recent = RecentIp { ip: "10.0.0.5".into(), label: None, last_used: Some(1) };
+        now.recent_ips_by_adapter.insert("Ethernet".into(), vec![recent]);
+        assert_eq!(still(&now, &field(&seen)), Ok(false));
+        assert_eq!(still(&now, &field(&now)), Ok(true));
     }
 
     #[test]

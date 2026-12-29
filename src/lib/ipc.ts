@@ -26,7 +26,6 @@ export type AdapterInfo = {
 export type CurrentStatus = {
   adapter: AdapterInfo | null;
   state: StatusState;
-  message: string;
 };
 
 export type RecentIp = {
@@ -106,7 +105,6 @@ export type Settings = {
   recent_ips_by_adapter: Record<string, RecentIp[]>;
   /** Bewaarde scanbereiken ("192.168.101.1-254"), naast het eigen subnet. */
   scan_ranges: string[];
-  ping: { target: string };
   window: { x: number; y: number; width: number; height: number } | null;
   global_hotkey_enabled: boolean;
   hotkey_dhcp: string;
@@ -119,6 +117,10 @@ export type Settings = {
   language: "auto" | "nl" | "en" | "de" | "fr" | "it" | "es";
   update_snooze_version: string | null;
   update_snooze_remaining: number;
+  /** Een assistent mag T8-Lan bedienen (MCP); alleen hier in het venster te wijzigen. */
+  mcp_enabled: boolean;
+  /** Elke ingrijpende stap van een assistent eerst vragen. */
+  mcp_ask: boolean;
 };
 
 export type SsidAction =
@@ -202,9 +204,12 @@ export const ipc = {
   /** Sneltoetsen even uit terwijl er een nieuwe wordt vastgelegd. */
   pauseHotkeys: (paused: boolean) => invoke<void>("pause_hotkeys", { paused }),
   loadSettings: () => invoke<Settings>("load_settings"),
-  /** Alleen via `lib/settings.ts`: stuurt de gewijzigde velden, geeft het geheel terug. */
-  saveSettings: (changes: Partial<Settings>) =>
-    invoke<Settings>("save_settings", { changes }),
+  /**
+   * Alleen via `lib/settings.ts`: stuurt de gewijzigde velden en hoe die waren, geeft het geheel terug.
+   * `null` als zo'n veld intussen anders is; dan is er niets bewaard.
+   */
+  saveSettings: (changes: Partial<Settings>, was: Partial<Settings>) =>
+    invoke<Settings | null>("save_settings", { changes, was }),
   hasUndo: () => invoke<PreviousConfig | null>("has_undo"),
   hasRedo: () => invoke<PreviousConfig | null>("has_redo"),
   undoLastSwitch: () => invoke<PreviousConfig>("undo_last_switch"),
@@ -218,6 +223,8 @@ export const ipc = {
   saveWindowPosition: () => invoke<void>("save_window_position"),
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
   autostartRegistered: () => invoke<boolean>("autostart_registered"),
+  /** [opdracht voor Claude Code, stuk voor claude_desktop_config.json van Claude Desktop] */
+  mcpCommand: () => invoke<[string, string]>("mcp_command"),
   /** `besideRival`: de gebruiker wil naast een andere DHCP-server draaien. */
   dhcpStart: (adapter_name: string, config: DhcpConfig, besideRival = false) =>
     invoke<DhcpStatus>("dhcp_start", { adapterName: adapter_name, config, besideRival }),
@@ -246,6 +253,8 @@ export type PreviousConfig = {
   ip: string | null;
   subnet: string | null;
   gateway: string | null;
+  /** Met de hand ingestelde DNS-servers; leeg als ze van de DHCP-server kwamen. */
+  dns: string[] | null;
 };
 
 /** De eigen DHCP-server stopte omdat er een andere bij kwam. */

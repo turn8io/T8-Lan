@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(recorder.get_address(), SECOND);
 
         // Verlengen gaat rechtstreeks naar de server, vanaf het gekregen adres.
-        let expires = || shared.lock().unwrap().leases.iter().find(|l| l.ip == FIRST.to_string()).unwrap().expires_ms;
+        let expires = || shared.lock().unwrap().leases.iter().find(|l| l.ip == FIRST).unwrap().expires_ms;
         let before = expires();
         std::thread::sleep(Duration::from_millis(50));
         camera.send(DHCPREQUEST, FIRST, &[], SERVER);

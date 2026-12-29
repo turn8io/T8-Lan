@@ -46,33 +46,33 @@ xmlns:dn=\"http://www.onvif.org/ver10/network/wsdl\">\
 
 /// WS-Discovery als multicast via de adapter met IP `iface`; roept `on_device` aan per
 /// gevonden ONVIF-apparaat (ontdubbeld op IP). Faalt stil als multicast niet kan.
-pub fn discover<F, R>(iface: Ipv4Addr, listen: Duration, in_range: R, on_device: F)
+pub fn discover<F, R>(iface: Ipv4Addr, wait: Duration, in_range: R, on_device: F)
 where
     F: Fn(DeviceInfo),
     R: Fn(Ipv4Addr) -> bool,
 {
     let group = SocketAddrV4::new(WSD_GROUP, WSD_PORT);
-    probe_loop(iface, listen, in_range, on_device, |socket, probe| {
+    probe_loop(iface, wait, in_range, on_device, |socket, probe| {
         let _ = socket.send_to(probe, group);
     });
 }
 
 /// Dezelfde probe rechtstreeks naar elk adres in `hosts`, via de adapter met IP `iface`.
-pub fn discover_unicast<F>(iface: Ipv4Addr, hosts: &[Ipv4Addr], listen: Duration, on_device: F)
+pub fn discover_unicast<F>(iface: Ipv4Addr, hosts: &[Ipv4Addr], wait: Duration, on_device: F)
 where
     F: Fn(DeviceInfo),
 {
-    probe_loop(iface, listen, |ip| hosts.contains(&ip), on_device, |socket, probe| {
+    probe_loop(iface, wait, |ip| hosts.contains(&ip), on_device, |socket, probe| {
         for host in hosts {
             let _ = socket.send_to(probe, SocketAddrV4::new(*host, WSD_PORT));
         }
     });
 }
 
-/// Stuur elke [`PROBE_INTERVAL`] een probe via `send` en verwerk de antwoorden, `listen`
+/// Stuur elke [`PROBE_INTERVAL`] een probe via `send` en verwerk de antwoorden, `wait`
 /// lang. Afwisselend een camera-specifieke en een generieke probe: sommige apparaten
 /// reageren alleen op de één, andere alleen op de ander.
-fn probe_loop<F, R, S>(iface: Ipv4Addr, listen: Duration, in_range: R, on_device: F, send: S)
+fn probe_loop<F, R, S>(iface: Ipv4Addr, wait: Duration, in_range: R, on_device: F, send: S)
 where
     F: Fn(DeviceInfo),
     R: Fn(Ipv4Addr) -> bool,
@@ -93,7 +93,7 @@ where
         let device = parse_probe_match(&String::from_utf8_lossy(data), from, &in_range)?;
         Some((device.ip.clone(), device))
     };
-    listen::ask_and_listen(&socket, listen, ask, read, on_device);
+    listen::ask_and_listen(&socket, wait, ask, read, on_device);
 }
 
 /// Bind op een vrije poort van de scan-adapter; antwoorden komen unicast terug.
@@ -292,10 +292,6 @@ onvif://www.onvif.org/location/city/hangzhou</wsdd:Scopes>\
         assert_eq!(dev.web_url.as_deref(), Some("http://192.168.1.64"));
     }
 
-    fn label(scopes: &str, xml: &str) -> (Option<String>, Option<String>, u8) {
-        label_from_scopes(scopes, xml)
-    }
-
     fn some(s: &str) -> Option<String> {
         Some(s.to_string())
     }
@@ -303,34 +299,34 @@ onvif://www.onvif.org/location/city/hangzhou</wsdd:Scopes>\
     #[test]
     fn manufacturer_scope_is_the_brand() {
         let scopes = "onvif://www.onvif.org/hardware/IPC-HDW2431T onvif://www.onvif.org/manufacturer/Dahua";
-        assert_eq!(label(scopes, ""), (some("Dahua"), some("IPC-HDW2431T"), rank::ONVIF_HARDWARE));
-        assert_eq!(label("onvif://www.onvif.org/Profile/S", ""), (None, None, 0));
+        assert_eq!(label_from_scopes(scopes, ""), (some("Dahua"), some("IPC-HDW2431T"), rank::ONVIF_HARDWARE));
+        assert_eq!(label_from_scopes("onvif://www.onvif.org/Profile/S", ""), (None, None, 0));
     }
 
-    /// Scopes van 192.168.101.108, gemeten 13-11-2026: geen `name`, geen `manufacturer`.
+    /// Scopes van een echte camera, gemeten 13-11-2026: geen `name`, geen `manufacturer`.
     #[test]
     fn hikvision_without_name_scope_still_gets_brand_and_type() {
         let scopes = "onvif://www.onvif.org/type/video_encoder onvif://www.onvif.org/Profile/Streaming \
 onvif://www.onvif.org/Profile/G onvif://www.onvif.org/Profile/T onvif://www.onvif.org/Profile/M \
-onvif://www.onvif.org/type/audio_encoder onvif://www.onvif.org/MAC/08:cc:81:f6:34:54 \
+onvif://www.onvif.org/type/audio_encoder onvif://www.onvif.org/MAC/08:cc:81:00:00:01 \
 onvif://www.onvif.org/hardware/DS-2CD2387G3-LIS2UY/SL";
         let expected = (some("Hikvision"), some("DS-2CD2387G3-LIS2UY/SL"), rank::ONVIF_HARDWARE);
-        assert_eq!(label(scopes, ""), expected);
+        assert_eq!(label_from_scopes(scopes, ""), expected);
     }
 
     #[test]
     fn type_comes_from_hardware_even_when_name_differs() {
         let scopes = "onvif://www.onvif.org/name/Voordeur onvif://www.onvif.org/hardware/DS-K1T673DWX";
-        assert_eq!(label(scopes, ""), (some("Hikvision"), some("DS-K1T673DWX"), rank::ONVIF_HARDWARE));
+        assert_eq!(label_from_scopes(scopes, ""), (some("Hikvision"), some("DS-K1T673DWX"), rank::ONVIF_HARDWARE));
     }
 
     #[test]
     fn brand_from_namespace_or_from_the_name_prefix() {
         let hik_ns = "xmlns:tnshik=\"http://www.hikvision.com/2011/event/topics\"";
         let scopes = "onvif://www.onvif.org/hardware/NVR-216";
-        assert_eq!(label(scopes, hik_ns).0, some("Hikvision"));
+        assert_eq!(label_from_scopes(scopes, hik_ns).0, some("Hikvision"));
         let scopes = "onvif://www.onvif.org/name/AXIS%20P3245-LV onvif://www.onvif.org/hardware/P3245-LV";
-        assert_eq!(label(scopes, ""), (some("AXIS"), some("P3245-LV"), rank::ONVIF_HARDWARE));
+        assert_eq!(label_from_scopes(scopes, ""), (some("AXIS"), some("P3245-LV"), rank::ONVIF_HARDWARE));
     }
 
     #[test]

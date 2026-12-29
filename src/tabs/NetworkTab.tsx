@@ -14,8 +14,8 @@ const WARNINGS: Partial<Record<string, TKey>> = {
 };
 
 /**
- * Netwerkscan: één knop bovenaan die tegelijk de live status toont (voortgang +
- * aantal gevonden apparaten/camera's). Resultaten komen live binnen via `lib/scan.ts`.
+ * Netwerkscan: één knop bovenaan die ook de voortgang toont, met het aantal gevonden
+ * apparaten en camera's eronder. Resultaten komen live binnen via `lib/scan.ts`.
  */
 export default function NetworkTab() {
   const status = useStore((s) => s.status);
@@ -83,9 +83,9 @@ export default function NetworkTab() {
 
   let label: string;
   if (scanning) {
-    label = `${t("network.scanning")} ${pct}% · ${devices.length} / ${cameraCount} ${t("network.camsShort")}`;
+    label = `${t("network.scanning")} ${pct}%`;
   } else if (scanned) {
-    label = `${devices.length} ${t("network.devices")} · ${cameraCount} ${t("network.camsShort")}`;
+    label = t("network.again");
   } else {
     label = t("network.scan");
   }
@@ -166,6 +166,12 @@ export default function NetworkTab() {
 
       {scanned && !scanning && devices.length === 0 && (
         <p className="hint">{t("network.noDevices")}</p>
+      )}
+
+      {devices.length > 0 && (
+        <p className="hint">
+          {t("network.found").replace("{n}", String(devices.length)).replace("{c}", String(cameraCount))}
+        </p>
       )}
 
       <DeviceList devices={devices} />

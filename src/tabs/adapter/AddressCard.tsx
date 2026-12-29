@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { type Check } from "../../components/DraftInput";
+import Tooltip from "../../components/Tooltip";
 import { IconArrowDown, IconArrowUp } from "../../components/icons";
 import { runSwitch } from "../../lib/actions";
 import { t } from "../../lib/i18n";
@@ -38,6 +39,8 @@ function AddressRows({ adapter, ipCheck, onApplyIp }: Props) {
   const isLast = mode === "auto-last";
   const gateways = gatewaysOf(currentIp, subnet);
   const autoGateway = isLast ? gateways?.last : gateways?.first;
+  const otherGateway = isLast ? gateways?.first : gateways?.last;
+  const gatewayTip = t("adapter.gatewayTo").replace("{ip}", otherGateway ?? EMPTY);
   const gateway = (mode === "manual" ? settings?.gateway_manual : autoGateway) ?? EMPTY;
 
   // Een masker waarbij het huidige adres het eerste of laatste van het netwerk wordt, kan niet.
@@ -59,7 +62,7 @@ function AddressRows({ adapter, ipCheck, onApplyIp }: Props) {
     <>
       <ValueRow
         {...row}
-        label={isDhcp ? "DHCP IP" : "Static IP"}
+        label={t(isDhcp ? "adapter.nowDhcp" : "adapter.nowStatic")}
         shown={currentIp ?? EMPTY}
         check={ipCheck}
         placeholder="192.168.1.100"
@@ -77,15 +80,17 @@ function AddressRows({ adapter, ipCheck, onApplyIp }: Props) {
         label={t("adapter.gateway")}
         extra={
           !isDhcp && (
-            <button
-              type="button"
-              className="gw-arrow"
-              aria-label="Gateway .1 / .254"
-              disabled={busy || !gateways}
-              onClick={() => saveAndReapply({ gateway_mode: isLast ? "auto-first" : "auto-last" })}
-            >
-              {isLast ? <IconArrowDown /> : <IconArrowUp />}
-            </button>
+            <Tooltip text={gatewayTip} side="top" delay={300}>
+              <button
+                type="button"
+                className="gw-arrow"
+                aria-label={gatewayTip}
+                disabled={busy || !gateways}
+                onClick={() => saveAndReapply({ gateway_mode: isLast ? "auto-first" : "auto-last" })}
+              >
+                {isLast ? <IconArrowDown /> : <IconArrowUp />}
+              </button>
+            </Tooltip>
           )
         }
         shown={isDhcp ? info?.current_gateway ?? EMPTY : gateway}

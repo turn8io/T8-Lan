@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import Select from "../../components/Select";
 import Toggle from "../../components/Toggle";
-import { ipc, type HotspotCard } from "../../lib/ipc";
+import { ipc, DHCP_DEFAULTS, type HotspotCard } from "../../lib/ipc";
 import { t } from "../../lib/i18n";
 import ConfigRow from "./ConfigRow";
 import type { Dhcp } from "./useDhcp";
@@ -33,6 +33,7 @@ export default function HotspotSection({ dhcp }: { dhcp: Dhcp }) {
           aria-label={t("dhcp.hotspot")}
         />
       </div>
+      {running && !hotspotOn && <p className="hint">{t("dhcp.hotspotLocked")}</p>}
       <div className={`status-card${hotspotOn ? " dhcp-card--running" : ""}`}>
         <ConfigRow field="hotspot_ssid" cfg={cfg} locked={locked} persist={persist} />
         <ConfigRow field="hotspot_password" cfg={cfg} locked={locked} persist={persist} />
@@ -56,7 +57,9 @@ export default function HotspotSection({ dhcp }: { dhcp: Dhcp }) {
           />
         </div>
       </div>
-      <p className="hint">{t("dhcp.methodHint")}</p>
+      {cfg.hotspot_password === DHCP_DEFAULTS.hotspot_password && (
+        <p className="hint">{t("dhcp.passwordKnown").replace("{password}", DHCP_DEFAULTS.hotspot_password)}</p>
+      )}
     </>
   );
 }

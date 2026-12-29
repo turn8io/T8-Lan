@@ -4,6 +4,90 @@ Nieuwste bovenaan. De datum is de publicatiedatum van de release op GitHub; de i
 heet steeds `T8-Lan-v<major.minor>-setup.exe`. Bijwerken hoort bij elke release, in dezelfde
 commit.
 
+## 0.6.4 - 2026-12-29
+
+### Nieuw
+- De netwerkscan herkent meer cameramerken, ook als een camera geen ONVIF antwoordt: EZVIZ, Imou, Tiandy,
+  i-PRO, GeoVision, Arecont Vision, Dallmeier, ACTi, Verkada, Lorex, TVT, Sunell en Provision-ISR. En de intercoms
+  van Akuvox, Commend, DoorBird, Siedle, Fermax en Aiphone.
+- Een AI-assistent op de pc, zoals Claude Code, kan T8-Lan bedienen (MCP). Het staat uit tot je het aanzet in
+  Instellingen, onder Assistent (MCP); daar staat ook de opdracht om hem toe te voegen. Wat je netwerk verandert,
+  vraagt T8-Lan eerst aan jou. Uitleg in `docs/mcp.md`.
+
+### Gewijzigd
+- T8-Lan draait nu als gewone gebruiker. Een klein hulpdeel, een dienst van Windows, wijzigt de netwerkkaart. De
+  installer plaatst het, werkt het bij en haalt het weg; alleen daarvoor is nog een beheerder nodig. Lukt het
+  plaatsen niet, dan vraagt T8-Lan bij het starten om een beheerder, zoals voorheen.
+- Verwijderen laat niets achter: geen dienst, geen map en geen regel in het register. Alleen je instellingen
+  blijven staan, tenzij je kiest om die ook te wissen. Is een
+  netwerkkaart nog niet teruggezet omdat hij los is, dan kun je hem eerst aansluiten. Alleen bij een gebruiker die
+  op dat moment niet is aangemeld, blijft een startregel staan; die doet niets meer.
+- Duidelijkere teksten op de plekken waar je moest raden, in alle zes talen. Onder meer: de voorbeeldadressen
+  heten nu "Pc voor Hik Cam", want het is het adres voor de pc zelf; er staat bij dat je op Enter moet drukken;
+  en bij het starten van de DHCP-server staat dat de kaart zolang een ander adres en geen internet heeft.
+- Bij DNS, sneltoetsen en WiFi-regels staat er wat ze doen en wanneer. Na het scannen heet de knop "Scan opnieuw".
+- Bij bijwerken staat in de installer "Niets verwijderen, alleen installeren" vooraf aan; doorklikken is genoeg en
+  de instellingen blijven. Draaide de DHCP-server of hotspot nog, dan zet de installer de netwerkkaart terug.
+- Een lang DNS-adres past nu helemaal in het veld, ook in het Engels, Duits, Frans en Italiaans.
+- De installer zegt aan het eind waar je T8-Lan vindt, en bij verwijderen dat een vast adres op de netwerkkaart blijft staan.
+- Kan T8-Lan niet opslaan hoe je kaart stond (het vangnet bij een harde stop), dan staat dat nu in het logboek van
+  Windows (Toepassing, bron T8-Lan) in plaats van nergens.
+- Lukt het niet om starten met Windows in te stellen, dan staat dat nu ook in dat logboek.
+- De dienst en het starten met Windows kijken nu op dezelfde manier of T8-Lan in Program Files staat: ook Program Files (x86), zonder op hoofdletters te letten, en nooit met `..` in het pad.
+- De foutuitleg van de MCP-koppeling noemt nu gegarandeerd elk pad dat werkt; een proef bewaakt dat.
+- Bijgewerkt: tokio 1.55.0.
+
+### Hersteld
+- Gaat internet delen niet uit, dan zegt T8-Lan dat en ruimt de volgende start het op. Eerst bleef het stil aan staan.
+- Is niet te lezen welke DNS-servers een kaart had, dan ziet T8-Lan dat niet meer aan voor "geen eigen servers".
+- Kies je voor beide wissels dezelfde sneltoets, dan zegt T8-Lan dat. Eerst kreeg een ander programma de schuld.
+- Pingen stopt nu altijd als je het tabblad verlaat.
+- Lukt Ongedaan maken niet, dan kun je het nog een keer proberen. Eerst was de vorige instelling dan kwijt.
+- Een sneltoets zonder Ctrl, Alt, Shift of Windows wordt nu overal geweigerd, niet alleen in het venster.
+- Mislukt een wissel van adres, dan blijft het adres dat je typte in het veld staan.
+- Zelf ingestelde DNS-servers komen nu terug bij Ongedaan maken, bij het stoppen van de DHCP-server en na
+  een stroomuitval. Eerst gingen ze verloren, en had een kaart met een vast adres na Ongedaan maken soms
+  geen DNS meer. Dit geldt voor gewone DNS-servers (IPv4). Eigen IPv6-servers en de instelling voor
+  versleutelde DNS zet T8-Lan niet terug. Kan T8-Lan niet zien wat er stond, dan blijft het van de DNS af en meldt dat.
+- Zijn er twee gebruikers aangemeld, dan zet het T8-Lan van de tweede de netwerkkaart van de eerste niet meer
+  terug terwijl diens DHCP-server nog draait.
+- Was een netwerkkaart na een harde stop losgekoppeld, dan onthoudt T8-Lan zijn vorige instelling ook als de
+  DHCP-server intussen op een andere kaart draait.
+- Of de pc zijn naam aanmeldt bij de DNS-server, blijft staan zoals het was. T8-Lan zette dat altijd aan.
+- Kan T8-Lan niet opslaan hoe je netwerkkaart stond, dan krijg je daar een melding van.
+- Instellingen kunnen niet meer stil verdwijnen. Valt de stroom uit tijdens het bewaren of is het bestand
+  beschadigd, dan gebruikt T8-Lan de vorige versie en meldt dat; het beschadigde bestand blijft bewaard. Klopt
+  er een instelling niet, dan blijft de rest staan.
+- Draait T8-Lan twee keer met dezelfde instellingen, of bewaart een wissel net iets terwijl jij iets wijzigt,
+  dan gaat geen van beide wijzigingen verloren.
+- Lukt het lezen van de instellingen even niet, dan wisselt T8-Lan niet naar een ander masker of andere DNS, en
+  zet het "starten met Windows" niet ongevraagd weer aan.
+- Zet Windows "geen DNS-server" neer als 0.0.0.0, dan zet T8-Lan dat bij Ongedaan maken niet meer terug als
+  DNS-server.
+- Zet je internet delen om terwijl de hotspot net stopt, dan toont T8-Lan de hotspot daarna niet meer ten onrechte
+  als aan.
+- Lukt internet delen niet, dan zegt T8-Lan nu wat ervoor nodig is: Hyper-V moet aan staan in Windows, en Windows
+  Home heeft dat niet. Eerst wees de melding naar een ander programma.
+- Een nieuwe sneltoets vastleggen kan het venster niet meer laten vastlopen.
+- Zijn de instellingen bij een sneltoets even niet te lezen, dan wisselt T8-Lan niets en meldt dat. Eerst viel het terug
+  op de standaardtoetsen.
+- Ping zegt het nu als het adres niet te bereiken is omdat de kabel of route ontbreekt, in plaats van alleen verlies.
+- Zet een assistent (MCP) de hotspot of internet delen om, dan toont het venster dat meteen.
+
+### Beveiliging
+- Elke pc krijgt een eigen willekeurig hotspotwachtwoord in plaats van het bekende uit de handleiding. Het
+  staat in het venster; een zelfgekozen wachtwoord blijft staan.
+- De zoekvraag naar Hikvision-camera's luistert alleen nog op de netwerkkaart van de scan, niet op de andere
+  kaarten van de pc. Een camera uit een ander netwerk komt zo ook niet meer in de lijst.
+- De firewallregel van T8-Lan laat alleen nog UDP binnen, het enige wat T8-Lan ontvangt (DHCP en de netwerkscan).
+- Alleen beheerders kunnen de herstelgegevens schrijven, en T8-Lan kijkt dat na voor het iets terugzet.
+- Een ander programma kan T8-Lan niet meer via een koppeling in de map met instellingen ergens anders laten
+  schrijven. Van beschadigde instellingen bewaart T8-Lan er hooguit drie, en niet langer dan 30 dagen.
+- `zbus` 6.8.0 (RUSTSEC-2026-0724). Ook `zbus` 5.19.0 staat er nog in, via twee onderdelen van Tauri; het gemelde lek
+  is dus nog niet weg. Beide zitten alleen in de Linux-build, niet in die voor Windows.
+- `field-offset` 0.3.7 is ingetrokken door de maker en `zbus_names`, `zvariant` en `zvariant_derive` krijgen geen onderhoud
+  meer. Ze staan in `Cargo.lock`, maar zitten niet in de versie voor Windows.
+
 ## 0.6.3 - 2026-12-29
 
 Versie 0.6.2 is overgeslagen; alles daaruit zit hierin.

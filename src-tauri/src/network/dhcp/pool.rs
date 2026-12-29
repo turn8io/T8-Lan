@@ -34,24 +34,24 @@ fn outside() -> String {
     )
 }
 
+impl DhcpConfig {
+    /// Het eigen adres en het masker; meer heeft de hotspot zonder DHCP-server niet nodig.
+    pub fn address(&self) -> Result<(Ipv4Addr, Ipv4Addr), String> {
+        let server = self.server_ip.trim().parse().map_err(|_| {
+            let ip = &self.server_ip;
+            say!(
+                "Het server-IP '{ip}' klopt niet. Vul een adres in zoals 192.168.8.8.",
+                "Server IP '{ip}' is not valid. Enter an address such as 192.168.8.8."
+            )
+        })?;
+        let mask = self.subnet.trim().parse().map_err(|_| ip::bad_mask(&self.subnet))?;
+        Ok((server, mask))
+    }
+}
+
 impl Pool {
     pub fn parse(cfg: &DhcpConfig) -> Result<Self, String> {
-        let server: Ipv4Addr = cfg
-            .server_ip
-            .trim()
-            .parse()
-            .map_err(|_| {
-                let ip = &cfg.server_ip;
-                say!(
-                    "Het server-IP '{ip}' klopt niet. Vul een adres in zoals 192.168.8.8.",
-                    "Server IP '{ip}' is not valid. Enter an address such as 192.168.8.8."
-                )
-            })?;
-        let mask: Ipv4Addr = cfg
-            .subnet
-            .trim()
-            .parse()
-            .map_err(|_| ip::bad_mask(&cfg.subnet))?;
+        let (server, mask) = cfg.address()?;
         let start: Ipv4Addr = cfg
             .pool_start
             .trim()

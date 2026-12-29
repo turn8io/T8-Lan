@@ -2,10 +2,10 @@
     release-signed.ps1 - ondertekende release-build van T8-Lan (Azure Trusted Signing).
 
     Stappen:
-      1. `tauri build`                -> T8-Lan.exe (met bundle-info gepatcht) + gegenereerde NSIS-script
+      1. `tauri build`                -> T8-Lan.exe en T8-Lan-hulp.exe + gegenereerde NSIS-script
       1b. geheimencontrole.py: weigert als er iets in zit dat niet openbaar hoort
-      2. T8-Lan.exe ondertekenen
-      3. NSIS opnieuw draaien met de getekende exe en een `!uninstfinalize` die de
+      2. beide programma's ondertekenen (het hulpdeel werkt alleen voor een getekend T8-Lan)
+      3. NSIS opnieuw draaien met de getekende programma's en een `!uninstfinalize` die de
          uninstaller ondertekent
       4. de installer ondertekenen en als T8-Lan-v<major.minor>-setup.exe neerzetten
       5. alle handtekeningen controleren
@@ -14,7 +14,7 @@
     ("program not found" bij het spawnen), dit script doet exact hetzelfde expliciet.
 
     Vereist: het Signing-pakket in ..\Signing (lokaal, niet in git) en een geldige
-    `az login` op de turn8.io-tenant (zie skill `turn8-signing`).
+    `az login` bij de organisatie van het certificaat.
 
     Gebruik:  .\scripts\release-signed.ps1 [-SkipBuild] [-Notes "wijzigingen"]
 #>
@@ -31,24 +31,35 @@ foreach ($dir in 'C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin',
 }
 
 Set-Location $root
+# Een uitgave komt geheel uit de vastgelegde versie, ook het venster (Adviseur 28-12). .release wijzigt dit script zelf.
+$dirty = @(git status --porcelain -- . ':!.release')
+if ($LASTEXITCODE -ne 0) { throw 'git status faalde' }
+if ($dirty) { throw "de werkmap is niet gelijk aan de vastgelegde versie: $($dirty -join ', ')" }
+$commit = git rev-parse HEAD
+$builtFrom = Join-Path $root 'src-tauri\target\release\gebouwd-uit.txt'
+if ($SkipBuild -and (Get-Content $builtFrom -ErrorAction SilentlyContinue) -ne $commit) { throw 'de bouw die er staat is niet van deze versie; draai zonder -SkipBuild' }
 if (-not $SkipBuild) {
+    Remove-Item $builtFrom, (Join-Path $root 'dist') -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host '== 1. tauri build (ongetekend) =='
     # Laat de map van het Windows-account weg uit de exe.
     $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE\.cargo=cargo"
     npx tauri build
     if ($LASTEXITCODE -ne 0) { throw "tauri build faalde ($LASTEXITCODE)" }
+    Set-Content $builtFrom $commit
 }
 
-$exe = Join-Path $root 'src-tauri\target\release\T8-Lan.exe'
+$exes = 'T8-Lan.exe', 'T8-Lan-hulp.exe' | ForEach-Object { Join-Path $root "src-tauri\target\release\$_" }
 # Voor het inpakken, want in de installer zelf is niets meer te lezen. `dist` gaat apart mee: de exe bevat
 # het scherm alleen ingepakt.
 Write-Host '== 1b. staat er niets in dat niet openbaar hoort? =='
-python (Join-Path $PSScriptRoot 'geheimencontrole.py') $exe (Join-Path $root 'dist') (Join-Path $root 'src-tauri\installer') (Join-Path $root 'src-tauri\icons\icon.ico')
+python (Join-Path $PSScriptRoot 'geheimencontrole.py') @exes (Join-Path $root 'dist') (Join-Path $root 'src-tauri\installer') (Join-Path $root 'src-tauri\icons\icon.ico')
 if ($LASTEXITCODE -ne 0) { throw 'niet openbaar materiaal gevonden (of niet te controleren): er wordt niets getekend' }
 
-Write-Host '== 2. T8-Lan.exe ondertekenen =='
-& $sign $exe
-if ($LASTEXITCODE -ne 0) { throw 'ondertekenen van T8-Lan.exe faalde' }
+Write-Host '== 2. programma''s ondertekenen =='
+foreach ($exe in $exes) {
+    & $sign $exe
+    if ($LASTEXITCODE -ne 0) { throw "ondertekenen faalde: $exe" }
+}
 
 Write-Host '== 3. NSIS opnieuw inpakken met getekende exe + getekende uninstaller =='
 $nsiDir = Join-Path $root 'src-tauri\target\release\nsis\x64'
@@ -88,7 +99,7 @@ foreach ($attempt in 1..3) {
 if (-not $signed) { throw 'ondertekenen van de installer faalde' }
 
 Write-Host '== 5. controle =='
-foreach ($f in $exe, $setup) {
+foreach ($f in $exes + $setup) {
     $s = Get-AuthenticodeSignature $f
     '{0,-24} {1,-10} {2}' -f (Split-Path $f -Leaf), $s.Status, $s.SignerCertificate.Subject
     if ($s.Status -ne 'Valid') { throw "handtekening ongeldig: $f" }

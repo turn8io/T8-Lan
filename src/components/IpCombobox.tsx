@@ -43,7 +43,7 @@ export default function IpCombobox({
         <input
           type="text"
           className={`input mono ipcombo__input ${!valid ? "input--invalid" : ""}`}
-          placeholder="192.168.1.100"
+          placeholder={t("adapter.typeIp")}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && canApply && onApply(value)}

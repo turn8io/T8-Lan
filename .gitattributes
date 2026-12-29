@@ -1,1 +1,3 @@
 updatestraat/** text eol=lf
+# Het logo komt in het venster terecht: overal dezelfde bytes, anders verschilt een bouw uit de commit van een bouw uit de werkmap.
+*.svg -text

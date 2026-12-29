@@ -43,9 +43,10 @@ export function useDhcp() {
       flash(t("dhcp.noAdapter"), "warn");
       return;
     }
+    const { server_ip } = await savedConfig();
     const ok = await confirmDialog({
       title: t("dhcp.warnTitle"),
-      body: t("dhcp.warnBody").replace("{adapter}", adapterName),
+      body: t("dhcp.warnBody").replace("{adapter}", adapterName).replace("{ip}", server_ip),
       confirmLabel: t("dhcp.warnConfirm"),
       cancelLabel: t("common.cancel"),
       danger: true,

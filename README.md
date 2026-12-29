@@ -1,5 +1,7 @@
 # T8-Lan
 
+**Nederlands** · [English](README.en.md)
+
 **T8-Lan** is een gratis, supercompacte en lichtgewicht netwerk-toolbox voor
 installateurs. Pas razendsnel de IP-instellingen van je netwerkkaart aan (statisch ↔
 DHCP), scan in één klik alle apparaten op het netwerk, en voer live ping-tests uit -
@@ -9,7 +11,7 @@ Ontwikkeld door **Turn8.io** - *improving saves time*.
 
 ## ⬇️ Download
 
-### ▶︎ [Download T8-Lan voor Windows](https://github.com/turn8io/T8-Lan/releases/download/v0.6.3/T8-Lan-v0.6-setup.exe)
+### ▶︎ [Download T8-Lan voor Windows](https://github.com/turn8io/T8-Lan/releases/download/v0.6.4/T8-Lan-v0.6-setup.exe)
 
 Klik op de link hierboven - de installer (`T8-Lan-v0.6-setup.exe`) wordt **meteen
 gedownload**. Dubbelklik en installeer; Windows vraagt om toestemming en noemt als uitgever
@@ -59,7 +61,7 @@ Een vast adres blijft staan, ook als je T8-Lan afsluit of de pc opnieuw start. K
 ### Met een vast adres openen websites niet
 
 Dan mist meestal de DNS-server of klopt de gateway niet. Zet op het tabblad **DNS** de schakelaar
-**DNS wijzigen** aan en stel daarna het vaste adres **opnieuw** in; op een kaart die al ingesteld is
+**DNS bij vast IP** aan en stel daarna het vaste adres **opnieuw** in; op een kaart die al ingesteld is
 verandert er anders niets. Controleer ook de gateway: dat is het adres van de router, vaak eindigend
 op `.1` of `.254`.
 
@@ -90,10 +92,16 @@ adres, haal dan even de stroom eraf en zet het weer aan.
 - Kies bij **WiFi-kaart** voor **Automatisch**, of probeer een andere kaart. Niet elke WiFi-kaart kan een
   hotspot maken.
 - Velden kun je alleen wijzigen als de hotspot uit staat.
-- Zegt T8-Lan **Kies eerst een eigen wachtwoord**? Dan staat bij **Wachtwoord** nog `T8online`. Dat
-  wachtwoord staat in deze handleiding en is dus bij iedereen bekend; daarom start de hotspot er niet mee.
-  Vul een eigen wachtwoord in (8 tot en met 63 tekens, zonder letters met een accent) en zet de hotspot
-  opnieuw aan. Apparaten die met het oude wachtwoord verbonden waren, verbind je daarna een keer opnieuw.
+- Het wachtwoord van de hotspot staat in het venster bij **Wachtwoord**. Bij de eerste start kreeg deze pc
+  een eigen willekeurig wachtwoord, zoals `k7mp-2wqa-x9fd`. Typ dat over op het apparaat dat verbindt. Het hoort
+  bij deze pc: een andere pc met T8-Lan heeft een ander wachtwoord.
+- Het wachtwoord staat leesbaar in de instellingen van T8-Lan op deze pc (`%APPDATA%\io.turn8.t8lan`).
+  Wie met jouw account op deze pc werkt, kan het dus zien.
+- Een nieuw wachtwoord: typ zelf een ander in bij **Wachtwoord**. Wil je weer een willekeurig, vul dan `T8online`
+  in en start T8-Lan opnieuw; dan maakt T8-Lan er een nieuw. Apparaten verbind je daarna een keer opnieuw.
+- Zegt T8-Lan **Kies eerst een eigen wachtwoord**? Dan staat bij **Wachtwoord** `T8online`. Dat wachtwoord
+  staat in deze handleiding en is dus bij iedereen bekend; daarom start de hotspot er niet mee. Vul een eigen
+  wachtwoord in (8 tot en met 63 tekens, zonder letters met een accent) en zet de hotspot opnieuw aan.
 
 ### Mijn WiFi-regel doet niets, of verandert de verkeerde kaart
 
@@ -120,8 +128,7 @@ Klik op de linkerpijl bovenin om de vorige instelling terug te zetten. De snelto
 ## Wat kan T8-Lan?
 
 Alles wat een installateur op locatie nodig heeft, in één klein tray-app - hieronder
-alle functies op een rij. De afbeeldingen zijn van een eerdere versie; namen en wachtwoorden in beeld
-kunnen anders zijn.
+alle functies op een rij. Adressen, namen en wachtwoorden in de afbeeldingen zijn voorbeelden.
 
 ### Razendsnel IP-instellingen aanpassen
 
@@ -131,7 +138,7 @@ klik naar **DHCP** of zet een **statisch IP** - schakelen kan zelfs via het
 
 | DHCP-modus | Statisch IP |
 |---|---|
-| ![Adapter-instellingen in DHCP-modus](screenshots/Adapter%20Settings%20DHCP.png) | ![Adapter-instellingen met statisch IP](screenshots/Adapter%20Settings%20Static.png) |
+| ![Adapter-instellingen in DHCP-modus](screenshots/Adapter%20DHCP%20nl.png) | ![Adapter-instellingen met statisch IP](screenshots/Adapter%20Static%20nl.png) |
 
 - **Ethernet of WiFi** kiezen; bij de eerste start wordt automatisch een actieve adapter gekozen.
 - **DHCP**: status is alleen-lezen, klik = direct naar het klembord. **Statisch**: IP,
@@ -150,7 +157,7 @@ klik naar **DHCP** of zet een **statisch IP** - schakelen kan zelfs via het
 Eén klik scant het hele lokale netwerk en toont **live** alle bezette IP-adressen, op
 numerieke volgorde. De uitslag blijft staan als je intussen een ander tabblad opent.
 
-![Netwerkscan met live merk- en apparaatherkenning](screenshots/Netwerk%20Scan.png)
+![Netwerkscan met live merk- en apparaatherkenning](screenshots/Network%20Scan%20nl.png)
 
 - **Camera's & NVR's**: merk én exact type via **ONVIF WS-Discovery** (vrijwel elk merk),
   **Hikvision SADP**, MAC-OUI (Hikvision, Dahua, Axis, Bosch, Hanwha, Uniview, …) en een
@@ -177,7 +184,7 @@ numerieke volgorde. De uitslag blijft staan als je intussen een ander tabblad op
 
 ### DHCP-server en WiFi-hotspot
 
-![DHCP-server met WiFi-hotspot en uitgegeven adressen](screenshots/DHCP%20Hotspot.png)
+![DHCP-server met WiFi-hotspot en uitgegeven adressen](screenshots/DHCP%20Hotspot%20nl.png)
 
 Voor netwerken zonder DHCP-server, of een apparaat op DHCP dat je met een directe
 (cross)kabel aan je laptop hangt. Eén schakelaar zet de gekozen adapter op **192.168.8.8**
@@ -197,9 +204,11 @@ om te pingen of te kopiëren.
   server vanzelf uit en krijg je een pop-up. Uitleg in zes talen: [DHCP-server](docs/dhcp.md).
 - Bij uitschakelen, bij afsluiten of verwijderen van T8-Lan en bij uitzetten van de pc krijgt de adapter zijn vorige configuratie
   terug. Valt de stroom uit of stopt T8-Lan hard, dan gebeurt dat bij de volgende start.
+  Is de adapter bij het verwijderen los, dan vraagt de verwijderaar om hem eerst aan te sluiten. Bij stil verwijderen
+  (`/S`) komt die vraag niet; zet de adapter dan later zelf in Windows op DHCP.
 - **WiFi-hotspot**: dezelfde DHCP-server achter een eigen WiFi-netwerk (naam en
-  wachtwoord instelbaar). Kies eerst een eigen wachtwoord: met het bekende `T8online` start de
-  hotspot niet. Geen internet-delen, geen
+  wachtwoord instelbaar). Bij de eerste start krijgt elke pc een eigen willekeurig wachtwoord,
+  zoals `k7mp-2wqa-x9fd`; dat staat in het venster. Met het bekende `T8online` start de hotspot niet. Geen
   192.168.137.x van Windows: gewoon ons eigen 192.168.8.x. Je kiest de **WiFi-kaart**;
   de app zoekt er zelf de techniek bij, want Windows laat de kaart niet rechtstreeks kiezen:
   - **Wi-Fi Direct**: werkt op vrijwel elke ingebouwde kaart sinds Windows 10.
@@ -214,11 +223,12 @@ om te pingen of te kopiëren.
 - **Internet delen** (vinkje, standaard uit, ook live te wisselen): de hotspot krijgt een
   WinNAT-regel naar de internetverbinding van de pc. De DHCP-server deelt altijd de
   DNS-servers uit je DNS-tab uit, dus ook apparaten die al verbonden zijn hebben meteen
-  internet. Geen ICS en geen 192.168.137.x: het blijft ons eigen 192.168.8.x.
+  internet. Geen ICS en geen 192.168.137.x: het blijft ons eigen 192.168.8.x. Dit werkt alleen als
+  **Hyper-V** aan staat in Windows; Windows Home heeft dat niet.
 
 ### Live ping-test
 
-![Live ping-test met grafiek en statistieken](screenshots/Ping%20Test.png)
+![Live ping-test met grafiek en statistieken](screenshots/Ping%20Test%20nl.png)
 
 Controleer de bereikbaarheid van elk adres met een continue **2 Hz**-ping (via
 `IcmpSendEcho`, geen externe processen): **laatste, gemiddelde, min/max en verlies** in
@@ -230,22 +240,24 @@ Controleer de bereikbaarheid van elk adres met een continue **2 Hz**-ping (via
 - **Linkerklik** opent het venster; **rechterklik** geeft een contextmenu met `DHCP` en de
   laatst gebruikte statische IP's (per adapter) - schakelen zonder het venster te openen.
 - Het tray-icoon draagt een stip: **groen** is verbonden, **oranje** wisselvallig en **rood**
-  geen internet (gemeten met een ping naar de ingestelde DNS); de **hover-tooltip** toont de modus en
+  misschien geen internet (gemeten met een ping naar de ingestelde DNS); de **hover-tooltip** toont de modus en
   het huidige IP.
 - Globale sneltoetsen vanuit elke app: **Ctrl + Alt + D → DHCP** en
   **Ctrl + Alt + S → laatste statische IP**, met een Windows-toast als bevestiging.
 
 ### WiFi-automatisering
 
-- Regels als "verbonden met SSID **X** → schakel naar **DHCP** of statisch IP **Y**".
+- Regels als "verbonden met WiFi-netwerk **X** → schakel naar **DHCP** of statisch IP **Y**".
   T8-Lan kijkt elke vijf seconden met welk WiFi-netwerk je verbonden bent en past de regel toe op
   de kaart die op het tabblad **Adapter** gekozen is.
 
 ### DNS
 
-- **DNS wijzigen** (standaard uit) stelt de DNS-servers mee in zodra je een **vast adres** instelt; op
+- **DNS bij vast IP** (standaard uit) stelt de DNS-servers mee in zodra je een **vast adres** instelt; op
   DHCP komen ze van het netwerk. Kies een aanbieder
   (**Cloudflare / Google / OpenDNS / Quad9 / Custom**), of DNS 1 / DNS 2 zelf invullen.
+- Bij **Ongedaan maken** en na het stoppen van de DHCP-server komen ook je eigen DNS-servers terug. Alleen de gewone
+  (IPv4): eigen IPv6-servers en de instelling voor versleutelde DNS zet je zelf terug in Windows.
 - Een continue bereikbaarheids-ping toont groen/rood onder de DNS-tab als snelle
   internet-status.
 
@@ -253,10 +265,11 @@ Controleer de bereikbaarheid van elk adres met een continue **2 Hz**-ping (via
 
 - Klein venster (opent altijd op 240×350, daarna vrij te vergroten) met een fijne
   bewegende gele rand; het onthoudt zijn positie.
-- **NSIS-installer** (per machine). De app draait met admin-rechten en start via een
-  **Task Scheduler**-taak automatisch bij login - **zonder telkens een UAC-prompt**, ook op
-  accu en zonder tijdslimiet. Uit te zetten via **Instellingen → Starten met Windows**. Geen
-  bureaublad-snelkoppeling, geen telemetry, geen cloud.
+- **NSIS-installer** (per machine). De app draait als gewone gebruiker en start automatisch bij
+  login, zonder UAC-prompt. Een klein hulpdeel, de Windows-dienst **T8-Lan hulpdeel**, wijzigt de
+  netwerkkaart; het start alleen als het nodig is. Alleen voor het installeren, bijwerken en
+  verwijderen is een beheerder nodig. Starten met Windows is uit te zetten via **Instellingen →
+  Starten met Windows**. Geen bureaublad-snelkoppeling, geen telemetry, geen cloud.
 - **Eén instantie**: een tweede start brengt het bestaande venster naar voren.
 - **Zes talen** (Nederlands, Engels, Duits, Frans, Italiaans, Spaans): volgt standaard de
   Windows-weergavetaal, aan te passen onder **Instellingen**.
@@ -268,7 +281,7 @@ Controleer de bereikbaarheid van elk adres met een continue **2 Hz**-ping (via
 
 ## Beveiliging
 
-T8-Lan wijzigt Windows-netwerkconfiguratie en heeft daarom admin-rechten nodig.
+Het venster draait als gewone gebruiker; alleen het hulpdeel mag de netwerkkaart wijzigen.
 De broncode is **volledig in te zien** (source-available) zodat te verifiëren is dat er
 geen data wordt verzonden buiten je eigen machine.
 

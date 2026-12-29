@@ -9,8 +9,8 @@ static DUTCH: AtomicBool = AtomicBool::new(false);
 
 /// `say!("Nederlands {naam}", "English {naam}")`, met namen van variabelen zoals bij `format!`.
 macro_rules! say {
-    ($nl:literal, $en:literal $(,)?) => {
-        if $crate::text::is_dutch() { format!($nl) } else { format!($en) }
+    ($nl:literal, $en:literal $(, $name:ident = $value:expr)* $(,)?) => {
+        if $crate::text::is_dutch() { format!($nl $(, $name = $value)*) } else { format!($en $(, $name = $value)*) }
     };
 }
 

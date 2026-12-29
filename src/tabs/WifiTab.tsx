@@ -46,7 +46,7 @@ export default function WifiTab() {
         <span className="field__label">
           {t("auto.ssidRules")} ({settings.ssid_rules.length})
         </span>
-        {settings.ssid_rules.length === 0 && <p className="hint">{t("auto.ssidEmpty")}</p>}
+        <p className="hint">{t("auto.ssidInfo")}</p>
         <datalist id="ssid-networks">
           {networks.map((n) => (
             <option key={n} value={n} />
@@ -65,7 +65,7 @@ export default function WifiTab() {
         <button className="btn btn--ghost btn--full btn--compact" onClick={addRule}>
           {t("auto.addRule")}
         </button>
-        {networks.length > 0 && (
+        {networks.length > 0 && settings.ssid_rules.length > 0 && (
           <p className="hint">
             {networks.length} {t("auto.networksInRange")}
           </p>
@@ -93,7 +93,7 @@ function SsidRow({
         <DraftInput
           className="input ssid-card__ssid"
           list="ssid-networks"
-          placeholder="SSID..."
+          placeholder={t("auto.ssidName")}
           value={rule.ssid}
           onSave={(ssid) => onChange({ ssid })}
         />

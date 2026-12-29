@@ -2,6 +2,7 @@
 //! Houdt gateway-berekening, DNS, recents-bijwerken, tray-tooltip en events
 //! op één plek zodat alle triggers identiek gedrag vertonen.
 
+use crate::changes;
 use crate::network::dhcp::DhcpServer;
 use crate::network::{adapter, dns, ip};
 use crate::settings::{self, DnsPreset, DnsSettings, GatewayMode, RecentIp, Settings};
@@ -12,15 +13,10 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-/// Show a Windows toast — only used for hotkey-triggered switches, since the
-/// window is closed then and the in-app pulse is invisible.
-fn toast_hotkey(app: &AppHandle, body: &str) {
-    let _ = app
-        .notification()
-        .builder()
-        .title("T8-Lan")
-        .body(body)
-        .show();
+/// Een Windows-melding: voor wat de gebruiker moet weten terwijl het venster dicht kan zijn,
+/// zoals na een sneltoets.
+pub fn notice(app: &AppHandle, body: &str) {
+    let _ = app.notification().builder().title("T8-Lan").body(body).show();
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,6 +26,10 @@ pub struct PreviousConfig {
     pub ip: Option<String>,
     pub subnet: Option<String>,
     pub gateway: Option<String>,
+    /// De DNS-servers die met de hand waren ingesteld; leeg als ze van de DHCP-server kwamen.
+    /// `None` als dat niet te lezen was, of bij herstelgegevens van 0.6.3 en ouder.
+    #[serde(default)]
+    pub dns: Option<Vec<Ipv4Addr>>,
 }
 
 pub struct UndoState {
@@ -118,6 +118,7 @@ pub fn capture_current(adapter_name: &str) -> Option<PreviousConfig> {
     let adapters = adapter::list_adapters().ok()?;
     let a = adapters.into_iter().find(|a| a.friendly_name == adapter_name)?;
     Some(PreviousConfig {
+        dns: dns::own(a.luid),
         adapter_name: a.friendly_name,
         was_dhcp: a.is_dhcp,
         ip: a.current_ip,
@@ -130,20 +131,54 @@ pub fn capture_current(adapter_name: &str) -> Option<PreviousConfig> {
 /// en door de DHCP-server (herstel bij stoppen). Een statische config zonder gateway
 /// (zoals de DHCP-server die zelf zet) wordt ook zonder gateway hersteld.
 pub fn apply_config(app: &AppHandle, cfg: &PreviousConfig) -> Result<(), String> {
-    let card = &cfg.adapter_name;
+    tell_restoring(app, &cfg.adapter_name);
+    restore(cfg)
+}
+
+pub fn tell_restoring(app: &AppHandle, card: &str) {
     crate::tray::update_tooltip(app, &say!(
         "T8-Lan: zet {card} terug...",
         "T8-Lan: restoring {card}..."
     ));
-    restore(cfg)
 }
 
 /// Hetzelfde zonder de melding bij het systeemvak, voor als dat er nog niet is.
 pub fn restore(cfg: &PreviousConfig) -> Result<(), String> {
-    if cfg.was_dhcp {
-        ip::set_dhcp(&cfg.adapter_name)?;
-        let _ = dns::set_dhcp_dns(&cfg.adapter_name);
+    changes::restore_address(cfg)?;
+    let now = capture_current(&cfg.adapter_name);
+    let Some(servers) = dns_to_restore(cfg, now.as_ref())? else {
         return Ok(());
+    };
+    // Het hulpdeel zette ze al mee terug. Staan ze er nu niet, dan pasten ze niet in de vraag.
+    let set = match changes::helper() {
+        Some(_) => Err(servers.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(", ")),
+        None => dns::set(&cfg.adapter_name, servers),
+    };
+    set.map_err(|e| say!(
+        "Het adres staat weer goed, maar de DNS-servers niet. Stel die in Windows zelf in. ({e})",
+        "The address has been restored, but the DNS servers have not. Set them yourself in Windows. ({e})"
+    ))
+}
+
+/// Welke DNS-servers er nog terug moeten; `None` als er niets hoeft te gebeuren. Staan ze al
+/// goed, dan blijven we eraf: dat scheelt tijd als Windows wordt afgesloten. Weten we niet wat er
+/// stond, dan blijven we er ook af, met een melding: wissen zou een eigen instelling kosten.
+fn dns_to_restore<'a>(cfg: &'a PreviousConfig, now: Option<&PreviousConfig>) -> Result<Option<&'a [Ipv4Addr]>, String> {
+    let current = now.and_then(|n| n.dns.as_deref());
+    match cfg.dns.as_deref() {
+        Some(wanted) => Ok((current != Some(wanted)).then_some(wanted)),
+        // Adres en DNS allebei van de DHCP-server: dan is er niets meer om naar te kijken.
+        None if cfg.was_dhcp && current.is_some_and(<[_]>::is_empty) => Ok(None),
+        None => Err(say!(
+            "Het adres staat weer goed. T8-Lan weet niet welke DNS-servers er stonden; kijk die na in Windows.",
+            "The address has been restored. T8-Lan does not know which DNS servers were set; check them in Windows."
+        )),
+    }
+}
+
+pub fn restore_address(cfg: &PreviousConfig) -> Result<(), String> {
+    if cfg.was_dhcp {
+        return ip::set_dhcp(&cfg.adapter_name);
     }
     match (&cfg.ip, &cfg.subnet, &cfg.gateway) {
         (Some(ip_addr), Some(subnet), Some(gateway)) => {
@@ -152,28 +187,29 @@ pub fn restore(cfg: &PreviousConfig) -> Result<(), String> {
         (Some(ip_addr), Some(subnet), None) => {
             ip::set_static_no_gateway(&cfg.adapter_name, ip_addr, subnet)
         }
-        _ => Err(say!(
-            "De vorige instelling is niet compleet. Stel de netwerkkaart zelf in op het tabblad Adapter.",
-            "The previous setting is incomplete. Set the network card yourself on the Adapter tab."
-        )),
+        _ => Err(incomplete()),
     }
 }
 
+pub fn incomplete() -> String {
+    say!(
+        "De vorige instelling is niet compleet. Stel de netwerkkaart zelf in op het tabblad Adapter.",
+        "The previous setting is incomplete. Set the network card yourself on the Adapter tab."
+    )
+}
+
+/// Onthoud de stand van voor de wissel voor "ongedaan maken"; een nieuwe wissel maakt "opnieuw" leeg.
 fn record_undo(app: &AppHandle, adapter_name: &str) {
-    if let Some(state) = app.try_state::<Arc<UndoState>>() {
-        if let Some(prev) = capture_current(adapter_name) {
-            if let Ok(mut guard) = state.prev.lock() {
-                *guard = Some(prev);
-            }
-        }
-        // A new switch invalidates any pending redo.
-        if let Ok(mut guard) = state.next.lock() {
-            *guard = None;
-        }
+    let Some(state) = app.try_state::<Arc<UndoState>>() else { return };
+    if let (Some(prev), Ok(mut guard)) = (capture_current(adapter_name), state.prev.lock()) {
+        *guard = Some(prev);
     }
+    if let Ok(mut guard) = state.next.lock() {
+        *guard = None;
+    }; // de `;` geeft het slot terug voor `state` verdwijnt (Rust 2021)
 }
 
-pub fn compute_gateway(ip: &str, subnet: &str, s: &Settings) -> Result<String, String> {
+fn compute_gateway(ip: &str, subnet: &str, s: &Settings) -> Result<String, String> {
     if s.gateway_mode == GatewayMode::Manual {
         return s
             .gateway_manual
@@ -210,6 +246,15 @@ pub(crate) fn resolve_dns(dns: &DnsSettings) -> (String, Option<String>) {
     }
 }
 
+/// De DNS-servers die met een vast adres meegaan; leeg als ze moeten blijven zoals ze zijn.
+fn dns_for_static(dns: &DnsSettings) -> Vec<Ipv4Addr> {
+    let (primary, secondary) = resolve_dns(dns);
+    if !dns.apply_on_switch || primary.is_empty() {
+        return Vec::new();
+    }
+    [Some(primary), secondary].into_iter().flatten().filter_map(|s| s.parse().ok()).collect()
+}
+
 fn bump_recent(s: &mut Settings, adapter: &str, ip: &str) {
     let list = s
         .recent_ips_by_adapter
@@ -238,7 +283,7 @@ fn emit_result(app: &AppHandle, ok: bool, msg: String, trigger: &str) {
 /// Een gelukte wissel; bij een sneltoets is het venster vaak dicht, dus dan ook een Windows-melding.
 fn done(app: &AppHandle, trigger: &str, msg: String) {
     if trigger == "hotkey" {
-        toast_hotkey(app, &format!("✓ {msg}"));
+        notice(app, &format!("✓ {msg}"));
     }
     emit_result(app, true, msg, trigger);
 }
@@ -254,64 +299,59 @@ pub fn no_card_chosen() -> String {
 /// met de foutmelding. Gedeeld door alle faalpaden.
 pub fn fail(app: &AppHandle, trigger: &str, msg: String) {
     if trigger == "hotkey" {
-        toast_hotkey(app, &format!("✗ {msg}"));
+        notice(app, &format!("✗ {msg}"));
     }
     emit_result(app, false, msg, trigger);
 }
 
-/// Switch the given adapter to DHCP. Blocking — call from a worker thread.
-pub fn do_dhcp(app: &AppHandle, adapter_name: &str, trigger: &str) {
-    let _turn = match turn_for(app, adapter_name, trigger) {
-        Ok(turn) => turn,
-        Err(e) => return fail(app, trigger, e),
-    };
-    record_undo(app, adapter_name);
-    crate::tray::update_tooltip(app, &say!("T8-Lan: zet {adapter_name} op DHCP...", "T8-Lan: switching {adapter_name} to DHCP..."));
-    match ip::set_dhcp(adapter_name) {
-        Ok(()) => {
-            let _ = dns::set_dhcp_dns(adapter_name);
-            done(app, trigger, say!("DHCP op {adapter_name}", "DHCP on {adapter_name}"));
+/// Meldt hoe een wissel afliep aan het venster, en geeft het de aanroeper terug.
+fn report(app: &AppHandle, trigger: &str, outcome: Result<String, String>) -> Result<(), String> {
+    match outcome {
+        Ok(msg) => {
+            done(app, trigger, msg);
+            Ok(())
         }
-        Err(e) => fail(app, trigger, e),
+        Err(e) => {
+            fail(app, trigger, e.clone());
+            Err(e)
+        }
     }
 }
 
-/// Switch the given adapter to a static IP, applying subnet/gateway/DNS from
-/// settings and updating the recents list. Blocking — call from a worker thread.
-pub fn do_static(app: &AppHandle, adapter_name: &str, ip_addr: &str, trigger: &str) {
-    let _turn = match turn_for(app, adapter_name, trigger) {
-        Ok(turn) => turn,
-        Err(e) => return fail(app, trigger, e),
-    };
-    let s = settings::load(app).unwrap_or_default();
+/// Zet de kaart op DHCP. Blokkeert: aanroepen vanaf een eigen draad.
+pub fn do_dhcp(app: &AppHandle, adapter_name: &str, trigger: &str) -> Result<(), String> {
+    report(app, trigger, dhcp(app, adapter_name, trigger))
+}
+
+/// Zet de kaart op een vast adres, met masker, gateway en DNS uit de instellingen, en zet het adres
+/// bovenaan de recente. Blokkeert: aanroepen vanaf een eigen draad.
+pub fn do_static(app: &AppHandle, adapter_name: &str, ip_addr: &str, trigger: &str) -> Result<(), String> {
+    report(app, trigger, fixed(app, adapter_name, ip_addr, trigger))
+}
+
+fn dhcp(app: &AppHandle, adapter_name: &str, trigger: &str) -> Result<String, String> {
+    let _turn = turn_for(app, adapter_name, trigger)?;
+    record_undo(app, adapter_name);
+    crate::tray::update_tooltip(app, &say!("T8-Lan: zet {adapter_name} op DHCP...", "T8-Lan: switching {adapter_name} to DHCP..."));
+    changes::to_dhcp(adapter_name)?;
+    Ok(say!("DHCP op {adapter_name}", "DHCP on {adapter_name}"))
+}
+
+fn fixed(app: &AppHandle, adapter_name: &str, ip_addr: &str, trigger: &str) -> Result<String, String> {
+    let _turn = turn_for(app, adapter_name, trigger)?;
+    // Niet met de standaard verder: dan krijgt de kaart een ander masker en andere DNS dan gekozen.
+    let s = settings::load(app)?;
     let subnet = s.subnet.clone();
-    if let Err(e) = ip::check_static(ip_addr, &subnet) {
-        return fail(app, trigger, e);
-    }
-    let gateway = match compute_gateway(ip_addr, &subnet, &s) {
-        Ok(g) => g,
-        Err(e) => {
-            return fail(app, trigger, e);
-        }
-    };
+    ip::check_static(ip_addr, &subnet)?;
+    let gateway = compute_gateway(ip_addr, &subnet, &s)?;
     record_undo(app, adapter_name);
 
     crate::tray::update_tooltip(app, &say!("T8-Lan: stelt {ip_addr} in...", "T8-Lan: setting {ip_addr}..."));
 
-    match ip::set_static(adapter_name, ip_addr, &subnet, &gateway) {
-        Ok(()) => {
-            if s.dns.apply_on_switch {
-                let (p, sec) = resolve_dns(&s.dns);
-                if !p.is_empty() {
-                    let _ = dns::set_static_dns(adapter_name, &p, sec.as_deref());
-                }
-            }
-            let _ = settings::update(app, |s| bump_recent(s, adapter_name, ip_addr));
-            let _ = crate::tray::rebuild(app);
-            done(app, trigger, say!("Statisch {ip_addr} op {adapter_name}", "Static {ip_addr} on {adapter_name}"));
-        }
-        Err(e) => fail(app, trigger, e),
-    }
+    changes::to_static(adapter_name, ip_addr, &subnet, &gateway, &dns_for_static(&s.dns))?;
+    let _ = settings::update(app, |s| bump_recent(s, adapter_name, ip_addr));
+    let _ = crate::tray::rebuild(app);
+    Ok(say!("Statisch {ip_addr} op {adapter_name}", "Static {ip_addr} on {adapter_name}"))
 }
 
 /// Ping-timeout voor de internetcheck in de tray. Ruim genomen: via 4G/hotspots of een
@@ -324,11 +364,9 @@ const TRAY_PING_TIMEOUT_MS: u32 = 1500;
 /// (wisselvallig) of rood (offline) wordt; één gemiste ping is nog geen storing.
 pub fn tray_status(app: &AppHandle) -> (String, Option<u32>) {
     let s = settings::load(app).unwrap_or_default();
-    let dns_target = {
-        let (p, _) = resolve_dns(&s.dns);
-        if p.is_empty() { "1.1.1.1".to_string() } else { p }
-    };
-    let rtt = crate::network::ping::ping_once(&dns_target, TRAY_PING_TIMEOUT_MS).rtt_ms;
+    let (dns, _) = resolve_dns(&s.dns);
+    let target = if dns.is_empty() { "1.1.1.1" } else { &dns };
+    let rtt = crate::network::ping::ping_once(target, TRAY_PING_TIMEOUT_MS).rtt_ms;
 
     let adapters = match adapter::list_adapters() {
         Ok(a) => a,
@@ -351,31 +389,20 @@ pub fn tray_status(app: &AppHandle) -> (String, Option<u32>) {
     (text, rtt)
 }
 
-/// Resolve the most recent static IP for the selected adapter (for the static hotkey).
-pub fn last_static_ip(app: &AppHandle) -> Option<(String, String)> {
-    let s = settings::load(app).unwrap_or_default();
-    let adapter = s.selected_adapter.as_ref()?.friendly_name.clone();
-    let ip = s
-        .recent_ips_by_adapter
-        .get(&adapter)
-        .and_then(|list| list.first())
-        .map(|r| r.ip.clone())?;
-    Some((adapter, ip))
-}
-
 pub fn selected_adapter_name(app: &AppHandle) -> Option<String> {
     settings::load(app)
         .ok()
         .and_then(|s| s.selected_adapter.map(|r| r.friendly_name))
 }
 
+/// Er is maar een beurt in het hele programma; proeven die hem pakken gaan na elkaar.
+#[cfg(test)]
+pub(crate) static ALONE: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::settings::GatewayMode;
-
-    /// Er is maar een beurt in het hele programma; proeven die hem pakken gaan na elkaar.
-    static ALONE: Mutex<()> = Mutex::new(());
 
     /// H2: opruimen bij de start mag het venster niet ophouden, en er mag niets voordringen.
     #[test]
@@ -408,13 +435,60 @@ mod tests {
         dns.custom_primary = Some("1.1.".into());
         dns.custom_secondary = Some("9.9.9.9".into());
         assert_eq!(resolve_dns(&dns), (String::new(), Some("9.9.9.9".into())));
+        assert!(dns_for_static(&dns).is_empty());
+        dns.preset = DnsPreset::Quad9;
+        dns.apply_on_switch = true;
+        assert_eq!(dns_for_static(&dns), [Ipv4Addr::new(9, 9, 9, 9), Ipv4Addr::new(149, 112, 112, 112)]);
+        dns.apply_on_switch = false;
+        assert!(dns_for_static(&dns).is_empty());
+    }
+
+    #[test]
+    fn own_dns_servers_come_back() {
+        let own = vec![Ipv4Addr::new(9, 9, 9, 9), Ipv4Addr::new(1, 1, 1, 1)];
+        let nothing: &[Ipv4Addr] = &[];
+        let config = |was_dhcp, dns: Option<&[Ipv4Addr]>| PreviousConfig {
+            adapter_name: "Ethernet".into(),
+            was_dhcp,
+            ip: None,
+            subnet: None,
+            gateway: None,
+            dns: dns.map(<[Ipv4Addr]>::to_vec),
+        };
+        let (automatic, unknown) = (config(true, Some(&[])), config(true, None));
+        for was_dhcp in [true, false] {
+            let before = config(was_dhcp, Some(&own));
+            // Weg, onleesbaar of kaart niet te zien: terugzetten. Staat het er nog: afblijven.
+            for now in [Some(&automatic), Some(&unknown), None] {
+                assert_eq!(dns_to_restore(&before, now), Ok(Some(&own[..])), "{was_dhcp}");
+            }
+            assert_eq!(dns_to_restore(&before, Some(&before)), Ok(None), "{was_dhcp}");
+            // De volgorde telt mee: Windows vraagt de eerste server het eerst.
+            let swapped = config(was_dhcp, Some(&[own[1], own[0]]));
+            assert_eq!(dns_to_restore(&before, Some(&swapped)), Ok(Some(&own[..])), "{was_dhcp}");
+            // Kwam het van de DHCP-server, dan mag er geen eigen server blijven staan.
+            let none = config(was_dhcp, Some(&[]));
+            assert_eq!(dns_to_restore(&none, Some(&before)), Ok(Some(nothing)), "{was_dhcp}");
+        }
+        // Niet bekend wat er stond (ook bij herstelgegevens van 0.6.3): afblijven en het zeggen.
+        assert!(dns_to_restore(&unknown, Some(&config(true, Some(&own)))).is_err());
+        assert!(dns_to_restore(&unknown, None).is_err());
+        assert!(dns_to_restore(&config(false, None), Some(&automatic)).is_err());
+        assert_eq!(dns_to_restore(&unknown, Some(&automatic)), Ok(None));
+    }
+
+    /// Leest alleen. Zonder de DNS-servers in de vastgelegde stand valt er later niets terug te zetten.
+    #[test]
+    fn the_current_setting_includes_the_dns_servers() {
+        for a in adapter::list_adapters().unwrap().iter().filter(|a| a.is_up) {
+            let now = capture_current(&a.friendly_name).unwrap();
+            assert!(now.dns.is_some(), "{}", a.description);
+            assert_eq!(now.dns, dns::own(a.luid), "{}", a.description);
+        }
     }
 
     fn settings_with(mode: GatewayMode, manual: Option<&str>) -> Settings {
-        let mut s = Settings::default();
-        s.gateway_mode = mode;
-        s.gateway_manual = manual.map(str::to_string);
-        s
+        Settings { gateway_mode: mode, gateway_manual: manual.map(str::to_string), ..Default::default() }
     }
 
     #[test]

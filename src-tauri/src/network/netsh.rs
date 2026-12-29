@@ -2,8 +2,8 @@
 //! generieke runner eronder voor andere systeemtools (PowerShell, `ipconfig`, `schtasks`).
 //! Draait zonder consolevenster, met een tijdslimiet, en normaliseert de foutmelding.
 //!
-//! T8-Lan draait als beheerder. Daarom starten we elk programma met het volle pad onder
-//! System32: op naam zou Windows eerst in de map van T8-Lan zelf zoeken.
+//! Elk programma start met het volle pad onder System32: op naam zou Windows eerst in de map van
+//! T8-Lan zelf zoeken, en de dienst draait als SYSTEM.
 
 use std::io::Read;
 use std::os::windows::process::CommandExt;
@@ -45,16 +45,9 @@ pub fn output(program: &str, args: &[&str]) -> Result<String, String> {
 /// Start een programma uit System32 en wacht hooguit `timeout`. Loopt het langer, dan wordt
 /// het afgebroken en is het resultaat `Ok(false)`; `Ok(true)` bij exitcode 0.
 pub fn run_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Result<bool, String> {
-    let mut child = Command::new(system32()?.join(program))
-        .creation_flags(CREATE_NO_WINDOW)
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| say!(
-            "Windows kan {program} niet starten: {e}",
-            "Windows cannot start {program}: {e}"
-        ))?;
+    let mut command = Command::new(system32()?.join(program));
+    command.args(args).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = start(program, &mut command)?;
     Ok(wait(&mut child, timeout).is_some_and(|status| status.success()))
 }
 
@@ -69,17 +62,17 @@ fn system32() -> Result<PathBuf, String> {
     }
 }
 
+/// Zonder consolevenster.
+fn start(program: &str, command: &mut Command) -> Result<Child, String> {
+    command.creation_flags(CREATE_NO_WINDOW).spawn().map_err(|e| say!(
+        "Windows kan {program} niet starten: {e}",
+        "Windows cannot start {program}: {e}"
+    ))
+}
+
 fn finish(program: &str, mut command: Command) -> Result<String, String> {
-    let mut child = command
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| say!(
-            "Windows kan {program} niet starten: {e}",
-            "Windows cannot start {program}: {e}"
-        ))?;
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = start(program, &mut command)?;
     // Meelezen terwijl hij draait, anders blijft een programma met veel uitvoer hangen.
     let stdout = read_all(child.stdout.take());
     let stderr = read_all(child.stderr.take());

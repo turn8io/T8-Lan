@@ -1,3 +1,5 @@
+//! De bekabelde en WiFi-kaarten van deze pc met hun huidige IPv4-stand, uit `GetAdaptersAddresses`.
+
 use super::{ip, AdapterInfo, AdapterKind};
 use crate::util::mac_text;
 use std::net::Ipv4Addr;
@@ -25,13 +27,8 @@ pub fn list_adapters() -> Result<Vec<AdapterInfo>, String> {
         current = adapter.Next;
     }
 
-    adapters.sort_by(|a, b| {
-        match (a.is_up, b.is_up) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a.friendly_name.cmp(&b.friendly_name),
-        }
-    });
+    // Eerst de kaarten die aan staan, dan op naam.
+    adapters.sort_by(|a, b| b.is_up.cmp(&a.is_up).then_with(|| a.friendly_name.cmp(&b.friendly_name)));
 
     Ok(adapters)
 }
@@ -45,6 +42,7 @@ fn read_table() -> Result<Vec<u8>, String> {
         | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
 
     loop {
+        // SAFETY: Windows schrijft hooguit `size` bytes in `buf`.
         let res = unsafe {
             GetAdaptersAddresses(
                 AF_INET.0 as u32,
@@ -76,6 +74,7 @@ fn describe(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Option<AdapterInfo> {
         IF_TYPE_IEEE80211 => AdapterKind::WiFi,
         _ => return None,
     };
+    // SAFETY: de teksten en de LUID staan in de lijst van Windows, die zo lang leeft als de buffer.
     let friendly_name = unsafe { adapter.FriendlyName.to_string() }.unwrap_or_default();
     if friendly_name.is_empty() {
         return None;
@@ -99,44 +98,35 @@ fn describe(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Option<AdapterInfo> {
     })
 }
 
-fn read_first_unicast_ipv4(
-    adapter: &IP_ADAPTER_ADDRESSES_LH,
-) -> (Option<String>, Option<String>) {
-    let mut node = adapter.FirstUnicastAddress;
-    while !node.is_null() {
-        let entry = unsafe { &*node };
-        if let Some(ipv4) = sockaddr_to_ipv4(entry.Address.lpSockaddr) {
-            let prefix = entry.OnLinkPrefixLength;
-            return (Some(ipv4.to_string()), Some(ip::mask_of(u32::from(prefix)).to_string()));
+/// De IPv4-adressen in een van de lijsten van een kaart (adressen, gateways, DNS-servers), elk met
+/// zijn element. Die lijsten hebben elk een eigen soort, maar allemaal `Address` en `Next`.
+macro_rules! ipv4s {
+    ($first:expr) => {{
+        let mut found = Vec::new();
+        let mut node = $first;
+        while !node.is_null() {
+            // SAFETY: Windows vulde de lijst; die eindigt op een lege verwijzing en leeft zo lang als de buffer.
+            let entry = unsafe { &*node };
+            if let Some(ipv4) = sockaddr_to_ipv4(entry.Address.lpSockaddr) {
+                found.push((ipv4, entry));
+            }
+            node = entry.Next;
         }
-        node = entry.Next;
-    }
-    (None, None)
+        found
+    }};
+}
+
+fn read_first_unicast_ipv4(adapter: &IP_ADAPTER_ADDRESSES_LH) -> (Option<String>, Option<String>) {
+    let first = ipv4s!(adapter.FirstUnicastAddress).into_iter().next();
+    first.map(|(ipv4, entry)| (ipv4.to_string(), ip::mask_of(u32::from(entry.OnLinkPrefixLength)).to_string())).unzip()
 }
 
 fn read_first_gateway_ipv4(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Option<String> {
-    let mut node = adapter.FirstGatewayAddress;
-    while !node.is_null() {
-        let entry = unsafe { &*node };
-        if let Some(ipv4) = sockaddr_to_ipv4(entry.Address.lpSockaddr) {
-            return Some(ipv4.to_string());
-        }
-        node = entry.Next;
-    }
-    None
+    ipv4s!(adapter.FirstGatewayAddress).first().map(|(ipv4, _)| ipv4.to_string())
 }
 
 fn read_dns_servers_ipv4(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Vec<String> {
-    let mut servers = Vec::new();
-    let mut node = adapter.FirstDnsServerAddress;
-    while !node.is_null() {
-        let entry = unsafe { &*node };
-        if let Some(ipv4) = sockaddr_to_ipv4(entry.Address.lpSockaddr) {
-            servers.push(ipv4.to_string());
-        }
-        node = entry.Next;
-    }
-    servers
+    ipv4s!(adapter.FirstDnsServerAddress).iter().map(|(ipv4, _)| ipv4.to_string()).collect()
 }
 
 fn sockaddr_to_ipv4(
@@ -145,6 +135,7 @@ fn sockaddr_to_ipv4(
     if raw.is_null() {
         return None;
     }
+    // SAFETY: niet leeg, en Windows zet er een adres neer; bij AF_INET is dat een SOCKADDR_IN.
     let sa = unsafe { &*raw };
     if sa.sa_family != AF_INET {
         return None;

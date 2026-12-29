@@ -27,11 +27,13 @@ mod wifi_direct;
 
 pub use cards::{cards, HotspotCard};
 
+use crate::changes;
 use crate::network::{adapter, ip, nat, wifi, AdapterInfo};
 use crate::settings::KNOWN_HOTSPOT_PASSWORD;
 use cards::{hosted_capable, physical_cards, same_card};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use wifi_direct::WifiDirect;
@@ -51,8 +53,8 @@ pub struct HotspotInfo {
     pub adapter: String,
     pub method: HotspotMethod,
     /// Server-IP en masker op de virtuele adapter; ook de basis voor de NAT-regel.
-    pub server_ip: String,
-    pub subnet: String,
+    pub server_ip: Ipv4Addr,
+    pub subnet: Ipv4Addr,
     /// Internet delen staat aan (WinNAT-regel actief, zie `nat.rs`).
     pub internet: bool,
 }
@@ -61,6 +63,8 @@ pub struct HotspotInfo {
 pub struct Hotspot {
     wifi_direct: WifiDirect,
     info: Mutex<Option<HotspotInfo>>,
+    /// De hotspot is uit, maar internet delen ging niet mee uit. De volgende `stop` doet het nog eens.
+    still_sharing: AtomicBool,
 }
 
 impl Hotspot {
@@ -84,8 +88,8 @@ impl Hotspot {
         ssid: &str,
         passphrase: &str,
         card: Option<&str>,
-        server_ip: &str,
-        subnet: &str,
+        server_ip: Ipv4Addr,
+        subnet: Ipv4Addr,
         internet: bool,
     ) -> Result<HotspotInfo, String> {
         let ssid = ssid.trim();
@@ -114,13 +118,15 @@ impl Hotspot {
         // schrijft. De hotspot is eigenaar van dit adres en geeft het bij `stop` weer vrij.
         std::thread::sleep(Duration::from_millis(500));
         configure(&adapter, server_ip, subnet, internet).inspect_err(|_| self.stop_method(method))?;
+        // `configure` zette de oude regel uit, of er staat nu een nieuwe voor in de plaats.
+        self.still_sharing.store(false, Ordering::SeqCst);
 
         let info = HotspotInfo {
             ssid: ssid.to_string(),
             adapter,
             method,
-            server_ip: server_ip.to_string(),
-            subnet: subnet.to_string(),
+            server_ip,
+            subnet,
             internet,
         };
         if let Ok(mut g) = self.info.lock() {
@@ -163,31 +169,48 @@ impl Hotspot {
     /// wisselt, de DNS-servers deelt de DHCP-server toch al uit. Zonder hotspot is het
     /// een no-op; de instelling geldt dan bij de volgende start.
     pub fn set_internet(&self, enabled: bool) -> Result<(), String> {
+        self.switch_internet(enabled, changes::share, changes::unshare)
+    }
+
+    fn switch_internet(
+        &self,
+        enabled: bool,
+        share: impl FnOnce(Ipv4Addr, Ipv4Addr) -> Result<(), String>,
+        unshare: impl FnOnce() -> bool,
+    ) -> Result<(), String> {
         let mut guard = self.info.lock().map_err(crate::text::unexpected)?;
         let Some(info) = guard.as_mut() else {
             return Ok(());
         };
         if enabled && !info.internet {
-            enable_nat(&info.server_ip, &info.subnet)?;
-        } else if !enabled && info.internet {
-            nat::disable();
+            share(info.server_ip, info.subnet)?;
+        } else if !enabled && info.internet && !unshare() {
+            return Err(still_shared());
         }
         info.internet = enabled;
         Ok(())
     }
 
-    pub fn stop(&self) {
-        let Some(info) = self.info.lock().ok().and_then(|mut g| g.take()) else {
-            return;
-        };
+    /// `false`: internet delen ging niet uit. Laat de herstelgegevens dan staan, zodat de volgende start
+    /// het nog eens doet.
+    #[must_use]
+    pub fn stop(&self) -> bool {
+        self.stop_with(changes::unshare, changes::free)
+    }
+
+    fn stop_with(&self, unshare: impl FnOnce() -> bool, free: impl FnOnce(&str)) -> bool {
+        let info = self.info.lock().ok().and_then(|mut g| g.take());
+        let left = self.still_sharing.load(Ordering::SeqCst);
         // NAT en het server-IP weer vrijgeven vóór de adapter verdwijnt: Windows bewaart de
         // configuratie van een verdwenen virtuele adapter, en een volgende start op een
         // andere kaart zou dan op "het object bestaat al" stuklopen.
-        if info.internet {
-            nat::disable();
+        let off = !(left || info.as_ref().is_some_and(|i| i.internet)) || unshare();
+        self.still_sharing.store(!off, Ordering::SeqCst);
+        if let Some(info) = info {
+            free(&info.adapter);
+            self.stop_method(info.method);
         }
-        let _ = ip::set_dhcp(&info.adapter);
-        self.stop_method(info.method);
+        off
     }
 
     fn stop_method(&self, method: HotspotMethod) {
@@ -214,23 +237,36 @@ fn landed_on(adapter_name: &str, card: &AdapterInfo) -> bool {
 }
 
 /// Zet het adres op de virtuele adapter en, met `internet`, de NAT-regel.
-fn configure(adapter: &str, server_ip: &str, subnet: &str, internet: bool) -> Result<(), String> {
-    ip::claim_static_no_gateway(adapter, server_ip, subnet)?;
+fn configure(adapter: &str, server_ip: Ipv4Addr, subnet: Ipv4Addr, internet: bool) -> Result<(), String> {
+    changes::borrow(adapter, server_ip, subnet)?;
     if internet {
-        return enable_nat(server_ip, subnet).inspect_err(|_| {
-            let _ = ip::set_dhcp(adapter);
+        return changes::share(server_ip, subnet).inspect_err(|_| {
+            changes::free(adapter);
         });
     }
     // Een oude NAT-regel (na een crash of hard afsluiten) zou anders stilletjes
     // toch internet delen op een hotspot die gesloten hoort te zijn.
-    nat::disable();
+    if !changes::unshare() {
+        changes::free(adapter);
+        return Err(still_shared());
+    }
     Ok(())
+}
+
+pub fn still_shared() -> String {
+    say!(
+        "Internet delen ging niet uit. Sluit T8-Lan en start het opnieuw.",
+        "Internet sharing could not be switched off. Close T8-Lan and start it again."
+    )
 }
 
 /// Ruim een hotspot op van een vorig proces dat hard stopte. Een Wi-Fi Direct-hotspot
 /// verdween met dat proces; een hosted network draait door en de NAT-regel blijft bestaan.
-/// `holds_ip`: de adapter heeft nog het server-IP.
-pub fn clean_up_leftover(info: &HotspotInfo, holds_ip: bool) {
+/// `holds_ip`: de adapter heeft nog het server-IP. Rechtstreeks en niet via `changes`, want dit
+/// draait alleen als beheerder (`recovery::clean_up`), nooit via het hulpdeel. `false`: internet delen
+/// ging niet uit.
+#[must_use]
+pub fn clean_up_leftover(info: &HotspotInfo, holds_ip: bool) -> bool {
     // Altijd, want internet delen kan na de start nog aangezet zijn.
     nat::disable();
     if holds_ip {
@@ -239,18 +275,7 @@ pub fn clean_up_leftover(info: &HotspotInfo, holds_ip: bool) {
     if info.method == HotspotMethod::HostedNetwork {
         hosted::stop();
     }
-}
-
-/// De strings zijn al door `ip::claim_static_no_gateway` (netsh) geaccepteerd; hier alleen
-/// nog omzetten voor de subnetberekening van de NAT-regel.
-fn enable_nat(server_ip: &str, subnet: &str) -> Result<(), String> {
-    let server: Ipv4Addr = server_ip
-        .parse()
-        .map_err(|_| ip::bad_ip(server_ip))?;
-    let mask: Ipv4Addr = subnet
-        .parse()
-        .map_err(|_| ip::bad_mask(subnet))?;
-    nat::enable(server, mask)
+    nat::is_off()
 }
 
 /// Volgorde van technieken. Hosted network landt gegarandeerd op een kaart die het kan, dus
@@ -273,7 +298,7 @@ fn plan_for(target: Option<&AdapterInfo>) -> Vec<HotspotMethod> {
 
 /// Mag de hotspot met deze naam en dit wachtwoord aan? Los van het starten, zodat de proeven nooit
 /// een echte hotspot aanzetten.
-fn check(ssid: &str, passphrase: &str) -> Result<(), String> {
+pub(crate) fn check(ssid: &str, passphrase: &str) -> Result<(), String> {
     if ssid.is_empty() || ssid.len() > 32 {
         return Err(say!(
             "De netwerknaam moet 1 tot en met 32 tekens zijn; een letter met een accent telt dubbel.",
@@ -299,8 +324,17 @@ fn check(ssid: &str, passphrase: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const IP: &str = "192.168.8.8";
-    const MASK: &str = "255.255.255.0";
+    const IP: Ipv4Addr = Ipv4Addr::new(192, 168, 8, 8);
+    const MASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
+
+    /// Het venster en de herstelgegevens van een vorige versie lezen adressen als tekst.
+    #[test]
+    fn addresses_stay_text_outside() {
+        let text = r#"{"ssid":"T8","adapter":"Wi-Fi 2","method":"wifi-direct","server_ip":"192.168.8.8","subnet":"255.255.255.0","internet":false}"#;
+        let info: HotspotInfo = serde_json::from_str(text).unwrap();
+        assert_eq!((info.server_ip, info.subnet), (IP, MASK));
+        assert_eq!(serde_json::to_string(&info).unwrap(), text);
+    }
 
     #[test]
     fn validates_ssid_and_passphrase() {
@@ -324,6 +358,72 @@ mod tests {
         assert_eq!(started.map(|_| ()), refused);
     }
 
+    /// Een hotspot die "draait", zonder iets aan Windows te doen.
+    fn running(internet: bool) -> Hotspot {
+        let info = HotspotInfo {
+            ssid: "T8".into(),
+            adapter: "Proefkaart".into(),
+            method: HotspotMethod::WifiDirect,
+            server_ip: IP,
+            subnet: MASK,
+            internet,
+        };
+        Hotspot { info: Mutex::new(Some(info)), ..Hotspot::default() }
+    }
+
+    /// Adviseur 28-12: stoppen zet internet delen ook echt uit, voor de kaart vrijkomt.
+    #[test]
+    fn stopping_also_stops_sharing() {
+        for (internet, goes_off) in [(true, true), (true, false), (false, true)] {
+            let (h, did) = (running(internet), std::cell::RefCell::new(Vec::new()));
+            let off = h.stop_with(
+                || {
+                    did.borrow_mut().push("delen uit".to_string());
+                    goes_off
+                },
+                |card| did.borrow_mut().push(card.to_string()),
+            );
+            let wanted: &[&str] = if internet { &["delen uit", "Proefkaart"] } else { &["Proefkaart"] };
+            assert_eq!(*did.borrow(), wanted);
+            assert_eq!(off, goes_off, "een regel die blijft staan, moet gemeld worden");
+            assert!(!h.is_running());
+        }
+    }
+
+    /// Bij het afsluiten stopt T8-Lan alles nog eens. Zegt dat dan ten onrechte "uit", dan zijn de
+    /// herstelgegevens weg en blijft internet delen voorgoed aan.
+    #[test]
+    fn a_second_stop_tries_again() {
+        let h = running(true);
+        let tries = std::cell::Cell::new(0);
+        let stop = |goes_off: bool| {
+            h.stop_with(
+                || {
+                    tries.set(tries.get() + 1);
+                    goes_off
+                },
+                |_| (),
+            )
+        };
+        assert!(!stop(false));
+        assert!(!stop(false), "nog steeds aan, dus niet vergeten");
+        assert!(stop(true));
+        assert!(stop(false), "er is niets meer om uit te zetten");
+        assert_eq!(tries.get(), 3);
+    }
+
+    #[test]
+    fn sharing_that_does_not_go_off_stays_on_in_the_window() {
+        let h = running(true);
+        fn share(_: Ipv4Addr, _: Ipv4Addr) -> Result<(), String> {
+            panic!("aanzetten was niet de vraag")
+        }
+        assert!(h.switch_internet(false, share, || false).is_err());
+        assert!(h.info().unwrap().internet);
+        assert_eq!(h.switch_internet(false, share, || true), Ok(()));
+        assert!(!h.info().unwrap().internet);
+    }
+
     /// Live-test op een machine met WiFi, als administrator (zet een IP via netsh):
     /// `cargo test --lib hotspot_live -- --ignored --nocapture`.
     /// Zet `T8_HOTSPOT_CARD` op een friendly name om een kaart te kiezen, en
@@ -339,7 +439,7 @@ mod tests {
             .expect("hotspot start");
         println!("hotspot actief: {info:?}");
         std::thread::sleep(Duration::from_secs(8));
-        h.stop();
+        assert!(h.stop(), "internet delen staat nog aan");
         assert!(!h.is_running());
     }
 }

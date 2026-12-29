@@ -50,7 +50,7 @@ fn is_physical_wifi(a: &AdapterInfo) -> bool {
 }
 
 /// De virtuele adapter van een toegangspunt erft bijna het hele MAC-adres van de fysieke
-/// kaart: Wi-Fi Direct wisselt het eerste byte (dc:56:7b:00:00:01 wordt 1e:56:7b:00:00:01),
+/// kaart: Wi-Fi Direct wisselt het eerste byte (dc:56:7b:00:00:1b wordt 1e:56:7b:00:00:1b),
 /// hosted network telt bij het laatste byte op. Vijf van de zes bytes gelijk is dus
 /// "dezelfde kaart". Tweede kenmerk: de omschrijving zonder " #n", want een Qualcomm noemt
 /// zijn virtuele adapter precies zoals de fysieke.
@@ -153,26 +153,26 @@ mod tests {
     /// USB-stick, 26-10-2026.
     #[test]
     fn only_physical_cards_are_listed() {
-        assert!(is_physical_wifi(&fake("Wi-Fi", "Qualcomm FastConnect 7800", "dc:56:7b:00:00:01")));
-        assert!(is_physical_wifi(&fake("Wi-Fi 6", "UGREEN Wi-Fi 6 USB Adapter", "6c:1f:f7:00:00:02")));
+        assert!(is_physical_wifi(&fake("Wi-Fi", "Qualcomm FastConnect 7800", "dc:56:7b:00:00:1b")));
+        assert!(is_physical_wifi(&fake("Wi-Fi 6", "UGREEN Wi-Fi 6 USB Adapter", "6c:1f:f7:00:00:46")));
         // Wi-Fi Direct-adapter: lokaal toegekend MAC, zelfde naam als de kaart.
-        assert!(!is_physical_wifi(&fake("Wi-Fi 5", "Qualcomm FastConnect 7800 #5", "1e:56:7b:00:00:01")));
+        assert!(!is_physical_wifi(&fake("Wi-Fi 5", "Qualcomm FastConnect 7800 #5", "1e:56:7b:00:00:1b")));
         // HBS-tweeling van de Qualcomm: ook een lokaal MAC.
-        assert!(!is_physical_wifi(&fake("Wi-Fi 3", "Qualcomm FastConnect 7800 #3", "fe:56:7b:00:00:01")));
+        assert!(!is_physical_wifi(&fake("Wi-Fi 3", "Qualcomm FastConnect 7800 #3", "fe:56:7b:00:00:1b")));
         // Hosted network: globaal ogend MAC, maar "Virtual" in de naam.
         assert!(!is_physical_wifi(&fake(
             "LAN-verbinding* 9",
             "Microsoft Hosted Network Virtual Adapter",
-            "6c:1f:f7:00:00:03"
+            "6c:1f:f7:00:00:47"
         )));
     }
 
     #[test]
     fn virtual_adapter_is_matched_to_its_card() {
-        let qualcomm = fake("Wi-Fi", "Qualcomm FastConnect 7800 Network Adapter", "dc:56:7b:00:00:01");
-        let ugreen = fake("Wi-Fi 6", "UGREEN Wi-Fi 6 USB Adapter", "6c:1f:f7:00:00:02");
-        let wfd = fake("Wi-Fi 5", "Qualcomm FastConnect 7800 Network Adapter #5", "1e:56:7b:00:00:01");
-        let hosted = fake("LAN-verbinding* 9", "Microsoft Hosted Network Virtual Adapter", "6c:1f:f7:00:00:03");
+        let qualcomm = fake("Wi-Fi", "Qualcomm FastConnect 7800 Network Adapter", "dc:56:7b:00:00:1b");
+        let ugreen = fake("Wi-Fi 6", "UGREEN Wi-Fi 6 USB Adapter", "6c:1f:f7:00:00:46");
+        let wfd = fake("Wi-Fi 5", "Qualcomm FastConnect 7800 Network Adapter #5", "1e:56:7b:00:00:1b");
+        let hosted = fake("LAN-verbinding* 9", "Microsoft Hosted Network Virtual Adapter", "6c:1f:f7:00:00:47");
         assert!(same_card(&wfd, &qualcomm));
         assert!(!same_card(&wfd, &ugreen));
         assert!(same_card(&hosted, &ugreen));

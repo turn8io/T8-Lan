@@ -20,7 +20,7 @@ import DnsTab from "./tabs/DnsTab";
 import PingTab from "./tabs/PingTab";
 import AutomationTab from "./tabs/AutomationTab";
 import AboutTab from "./tabs/AboutTab";
-import { useStore, flash, askDialog } from "./store";
+import { useStore, flash, askDialog, type McpCall } from "./store";
 import { ipc, dnsPrimary, type SwitchResultEvent, type DhcpRivalEvent, type DhcpStatus } from "./lib/ipc";
 import { t, resolveLang, setLanguage } from "./lib/i18n";
 import { scheduleUpdateCheck } from "./lib/update";
@@ -91,7 +91,14 @@ export default function App() {
       void reloadSettings().then(refreshStatus).catch(() => {});
     });
 
+    // Een assistent deed iets: laten zien, en de stand opnieuw lezen (hij kan iets gewijzigd hebben).
+    const stopMcp = subscribe<NonNullable<McpCall>>("mcp-call", (c) => {
+      useStore.getState().setMcpLast(c);
+      void reloadSettings().then(refreshStatus).catch(() => {});
+    });
+
     return () => {
+      stopMcp();
       stopScan();
       stopDhcp();
       stopRival();

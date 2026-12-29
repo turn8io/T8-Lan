@@ -269,6 +269,8 @@ Page custom PageReinstall PageLeaveReinstall
 ; because the installation page has useful info that can be used debug any issues with the installer.
 !define MUI_FINISHPAGE_NOAUTOCLOSE
 ; T8-Lan: geen keuze voor een bureaublad-snelkoppeling, die willen we nooit.
+; T8-Lan: het start zonder venster, dus zeg waar het te vinden is (tekst in Dutch.nsh en English.nsh).
+!define MUI_FINISHPAGE_TEXT "$(t8Finished)"
 ; Show run app after installation.
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
@@ -289,6 +291,8 @@ FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
+; T8-Lan: een vast adres blijft na het verwijderen staan, en dan is er geen knop meer om het terug te zetten.
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "$(t8Remove)"
 !insertmacro MUI_UNPAGE_CONFIRM
 
 ; 2. Uninstalling Page
@@ -339,6 +343,17 @@ Function .onInit
     Call GetPreviousInstallLocation
     StrCpy $INSTDIR "${PLACEHOLDER_INSTALL_DIR}"
   !endif
+
+  ; T8-Lan: bij bijwerken staat "niets verwijderen" vooraf aan; eerst verwijderen voegt niets toe.
+  ; Alleen bij een oudere versie: bij dezelfde versie is de tweede keuze "T8-Lan verwijderen".
+  ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
+  ${If} $ExistingVersion != ""
+    nsis_tauri_utils::SemverCompare "${VERSION}" $ExistingVersion
+    Pop $VersionCompareResult
+    ${If} $VersionCompareResult = 1
+      StrCpy $ReinstallPageCheck 2
+    ${EndIf}
+  ${EndIf}
 
   ${If} $INSTDIR != "${PLACEHOLDER_INSTALL_DIR}"
     ; Remember the install dir passed with `/D=`,

@@ -8,6 +8,9 @@ import { t } from "./i18n";
  * kopie uit het venster zou dat weer wissen. Alles loopt op volgorde, een voor een.
  */
 
+/** Zo vaak opnieuw als een wissel net hetzelfde veld bewaarde. */
+const TRIES = 5;
+
 type Changes = Partial<Omit<Settings, "window">>;
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -42,7 +45,7 @@ export function savedSettings(): Promise<Settings | null> {
  * venster tonen wat er echt bewaard is. `true` als het bewaard is.
  */
 export function changeSettings(change: (saved: Settings) => Changes): Promise<boolean> {
-  return store(change, (changes) => ipc.saveSettings(changes));
+  return store(change, (changes, was) => ipc.saveSettings(changes, was));
 }
 
 /** Als `changeSettings`, en zet de sneltoetsen opnieuw. */
@@ -56,13 +59,23 @@ export function changeHotkeys(change: (saved: Settings) => Changes): Promise<boo
 
 function store(
   change: (saved: Settings) => Changes,
-  save: (changes: Changes) => Promise<Settings>,
+  save: (changes: Changes, was: Changes) => Promise<Settings | null>,
 ): Promise<boolean> {
   return inTurn(async () => {
     try {
-      const changes = change(await ipc.loadSettings());
-      if (Object.keys(changes).length > 0) useStore.getState().setSettings(await save(changes));
-      return true;
+      for (let attempt = 0; attempt < TRIES; attempt++) {
+        const saved = await ipc.loadSettings();
+        const changes = change(saved);
+        const keys = Object.keys(changes) as (keyof Changes)[];
+        if (keys.length === 0) return true;
+        const now = await save(changes, Object.fromEntries(keys.map((k) => [k, saved[k]])));
+        if (now) {
+          useStore.getState().setSettings(now);
+          return true;
+        }
+      }
+      flash(t("common.saveFailed"), "err");
+      return false;
     } catch (e) {
       flash(`${t("common.saveFailed")} ${String(e)}`, "err");
       return false;

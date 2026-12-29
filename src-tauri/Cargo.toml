@@ -1,10 +1,10 @@
 [package]
 name = "t8-lan"
-version = "0.6.3"
+version = "0.6.4"
 description = "Snel schakelen tussen statisch IP en DHCP op Windows. Door Turn8."
 authors = ["Turn8 <info@turn8.io>"]
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 # Proprietair, source-available - zie ../LICENSE (geen open source).
 license = "LicenseRef-Turn8-Proprietary"
 publish = false
@@ -22,6 +22,11 @@ crate-type = ["rlib"]
 [[bin]]
 name = "T8-Lan"
 path = "src/main.rs"
+
+# Het hulpdeel, als dienst van Windows (src/helper/host.rs).
+[[bin]]
+name = "T8-Lan-hulp"
+path = "src/hulp.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -64,6 +69,9 @@ features = [
     "Security_Credentials",
     # Herstelgegevens na een harde stop (src/recovery.rs)
     "Win32_System_Registry",
+    # Slot op de herstelgegevens (src/recovery/owner.rs), de map met instellingen zonder koppelingen te
+    # volgen (src/settings/folder.rs) en de pipe van het hulpdeel (src/helper/pipe.rs)
+    "Win32_Storage_FileSystem",
     "Win32_System_WinRT",
     "Win32_Foundation",
     "Win32_Globalization",
@@ -74,6 +82,20 @@ features = [
     "Win32_Networking_WinHttp",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    # Wie er in de herstelgegevens mag schrijven (src/recovery/rights.rs)
+    "Win32_Security_Authorization",
+    # Hulpdeel: handtekening van de beller (src/helper/signature.rs); Catalog en Sip horen bij WinTrust
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    # Hulpdeel: de pipe en wie er belt (src/helper/pipe.rs, line.rs, process.rs)
+    "Win32_System_EventLog",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
     "Win32_System_Com",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

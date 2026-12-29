@@ -1,6 +1,6 @@
 import { ipc } from "./ipc";
 import { changeSettings } from "./settings";
-import { askDialog, useStore } from "../store";
+import { askDialog, flash, useStore } from "../store";
 import { t, currentLang, type Lang } from "./i18n";
 
 /**
@@ -123,7 +123,8 @@ async function runUpdateCheck() {
     altLabel: t("update.snooze").replace("{n}", String(SNOOZE_STARTS)),
   });
   if (choice === "confirm") {
-    await ipc.openExternal(info.downloadUrl).catch(() => {});
+    const opened = await ipc.openExternal(info.downloadUrl).then(() => true, () => false);
+    if (opened) flash(t("update.opened"), "ok");
   } else if (choice === "alt") {
     await changeSettings(() => ({
       update_snooze_version: info.version,

@@ -23,36 +23,20 @@ pub fn get_current_status(adapter_name: Option<String>) -> Result<CurrentStatus,
     let adapters = adapter::list_adapters()?;
     let selected = match adapter_name {
         Some(name) => adapters.into_iter().find(|a| a.friendly_name == name),
-        None => adapters
-            .iter()
-            .find(|a| a.is_up && a.current_ip.is_some())
-            .cloned()
-            .or_else(|| adapter::list_adapters().ok().and_then(|v| v.into_iter().next())),
+        None => adapters.iter().find(|a| a.is_up && a.current_ip.is_some()).or(adapters.first()).cloned(),
     };
-
-    let (state, message) = match &selected {
-        Some(a) if !a.is_up => (StatusState::Error, "Adapter is down".into()),
-        Some(a) if a.current_ip.is_none() && a.is_dhcp => {
-            (StatusState::WaitingDhcp, "Wacht op DHCP lease...".into())
-        }
-        Some(a) if a.current_ip.is_none() => (StatusState::Error, "Geen IP toegekend".into()),
-        Some(a) => (
-            StatusState::Idle,
-            if a.is_dhcp { "DHCP".into() } else { "Statisch".into() },
-        ),
-        None => (StatusState::Error, "Geen adapter gevonden".into()),
+    // Alleen voor de kleur van het venster (`data-state`); de tekst staat bij de kaart zelf.
+    let state = match &selected {
+        Some(a) if a.is_up && a.current_ip.is_some() => StatusState::Idle,
+        Some(a) if a.is_up && a.is_dhcp => StatusState::WaitingDhcp,
+        _ => StatusState::Error,
     };
-
-    Ok(CurrentStatus {
-        adapter: selected,
-        state,
-        message,
-    })
+    Ok(CurrentStatus { adapter: selected, state })
 }
 
 #[tauri::command]
 pub async fn dhcp_renew(adapter_name: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || ip::renew_dhcp(&adapter_name))
+    tokio::task::spawn_blocking(move || crate::changes::renew(&adapter_name))
         .await
         .map_err(text::unexpected)?
 }
@@ -61,7 +45,7 @@ pub async fn dhcp_renew(adapter_name: String) -> Result<(), String> {
 pub async fn switch_to_dhcp(app: AppHandle, adapter_name: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || switching::do_dhcp(&app, &adapter_name, "ui"))
         .await
-        .map_err(text::unexpected)
+        .map_err(text::unexpected)?
 }
 
 #[tauri::command]
@@ -72,13 +56,16 @@ pub async fn switch_to_static(
 ) -> Result<(), String> {
     tokio::task::spawn_blocking(move || switching::do_static(&app, &adapter_name, &ip_addr, "ui"))
         .await
-        .map_err(text::unexpected)
+        .map_err(text::unexpected)?
 }
 
 #[tauri::command]
 pub fn check_ip_conflict(ip: String) -> Result<Option<String>, String> {
     ip::check_ip_conflict(&ip, None)
 }
+
+/// Eén scan tegelijk: twee door elkaar mengen hun uitslag in dezelfde lijst. Ook MCP houdt zich hieraan.
+pub static SCANNING: Mutex<()> = Mutex::new(());
 
 #[tauri::command]
 pub async fn scan_devices(
@@ -87,11 +74,9 @@ pub async fn scan_devices(
     subnet_mask: Option<String>,
     target: Option<String>,
 ) -> Result<(), String> {
-    static SCANNING: Mutex<()> = Mutex::new(());
     // Een ongeldig subnet meteen terugmelden, vóór de scan start.
     let plan = scan::plan(&adapter_ip, subnet_mask.as_deref(), target.as_deref())?;
     tokio::task::spawn_blocking(move || {
-        // Eén scan tegelijk: twee door elkaar mengen hun uitslag in dezelfde lijst.
         let Ok(_busy) = SCANNING.try_lock() else {
             return Err(say!(
                 "Er loopt al een scan. Wacht tot die klaar is.",
@@ -130,9 +115,14 @@ pub fn load_settings(app: AppHandle) -> Result<Settings, String> {
     settings::load(&app)
 }
 
-#[tauri::command]
-pub fn save_settings(app: AppHandle, changes: settings::Changes) -> Result<Settings, String> {
-    let settings = settings::change(&app, changes)?;
+/// `async`: anders staat het venster stil zolang een ander T8-Lan aan het bewaren is.
+#[tauri::command(async)]
+pub fn save_settings(
+    app: AppHandle,
+    changes: settings::Changes,
+    was: settings::Changes,
+) -> Result<Option<Settings>, String> {
+    let settings = settings::change(&app, changes, &was)?;
     let _ = crate::tray::rebuild(&app);
     Ok(settings)
 }
@@ -147,9 +137,8 @@ pub fn has_redo(state: tauri::State<'_, Arc<UndoState>>) -> Option<PreviousConfi
     state.next.lock().ok().and_then(|g| g.clone())
 }
 
-/// Take the config from `from`, capture the current config into `to` (so the move
-/// stays reversible), then apply the taken config. Shared by undo and redo, which
-/// only differ in which slot they pop from and the message when it's empty.
+/// Undo en redo: pak de stand uit `from`, bewaar de huidige in `to` zodat de stap terug kan, en zet
+/// de gepakte stand. `nothing` is de melding als `from` leeg is.
 fn restore_step(
     app: &AppHandle,
     from: &Mutex<Option<PreviousConfig>>,
@@ -170,7 +159,13 @@ fn restore_step(
         }
     }
 
-    switching::apply_config(app, &cfg)?;
+    if let Err(e) = switching::apply_config(app, &cfg) {
+        // De stap is niet gelukt, dus hij moet nog een keer kunnen.
+        if let Ok(mut slot) = from.lock() {
+            *slot = Some(cfg);
+        }
+        return Err(e);
+    }
     Ok(cfg)
 }
 
@@ -249,8 +244,17 @@ pub fn open_external(app: AppHandle, url: String) -> Result<(), String> {
 
 // ---- App ----
 
-/// Versie uit tauri.conf.json (één bron van waarheid; de UI en de update-check
-/// gebruiken deze i.p.v. een hardcoded constante).
+/// Kant-en-klaar, met het echte pad: de opdracht voor Claude Code en het stuk voor
+/// `claude_desktop_config.json` van Claude Desktop.
+#[tauri::command]
+pub fn mcp_command() -> Result<(String, String), String> {
+    let exe = std::env::current_exe().map_err(text::unexpected)?;
+    let code = format!("claude mcp add t8-lan -- \"{}\" mcp", exe.display());
+    let desktop = serde_json::json!({ "mcpServers": { "t8-lan": { "command": exe, "args": ["mcp"] } } });
+    Ok((code, serde_json::to_string_pretty(&desktop).map_err(text::unexpected)?))
+}
+
+/// Versie uit tauri.conf.json, de enige bron voor het venster en de updatecheck.
 #[tauri::command]
 pub fn get_app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
@@ -281,6 +285,10 @@ pub fn autostart_registered() -> bool {
     crate::autostart::is_registered()
 }
 
+/// De nieuwste plek van het venster die nog bewaard moet worden.
+static WINDOW_PLACE: Mutex<Option<settings::WindowPos>> = Mutex::new(None);
+
+/// Bewaart in een eigen draad, want tijdens het slepen mag het venster niet op de schijf wachten.
 #[tauri::command]
 pub fn save_window_position(app: AppHandle) -> Result<(), String> {
     let window = app
@@ -290,12 +298,31 @@ pub fn save_window_position(app: AppHandle) -> Result<(), String> {
     let size = window.outer_size().map_err(text::unexpected)?;
 
     let place = settings::WindowPos { x: pos.x, y: pos.y, width: size.width, height: size.height };
-    settings::update(&app, |s| s.window = Some(place)).map(|_| ())
+    *WINDOW_PLACE.lock().unwrap_or_else(|e| e.into_inner()) = Some(place);
+    std::thread::spawn(move || {
+        settings::update(&app, |s| {
+            // Pas hier ophalen: wie het laatst schrijft, schrijft dan ook de nieuwste plek.
+            if let Some(place) = WINDOW_PLACE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                s.window = Some(place);
+            }
+        })
+    });
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::web_url;
+    use super::*;
+
+    /// Een vast adres zonder adres: dat weigert T8-Lan voordat het Windows aanraakt.
+    #[test]
+    fn an_undo_that_fails_can_be_tried_again() {
+        let _alone = switching::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let old = PreviousConfig { adapter_name: "Proefkaart".into(), was_dhcp: false, ip: None, subnet: None, gateway: None, dns: None };
+        let (from, to) = (Mutex::new(Some(old)), Mutex::new(None));
+        assert!(restore_step(&crate::test_app::app(), &from, &to, "leeg".into()).is_err());
+        assert_eq!(from.lock().unwrap().as_ref().map(|c| c.adapter_name.as_str()), Some("Proefkaart"));
+    }
 
     #[test]
     fn only_plain_web_addresses_may_open() {

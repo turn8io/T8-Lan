@@ -56,6 +56,34 @@ const CAMERA_OUIS: &Brands = &[
     ("Foscam", &["00:62:6E"]),
     // Avigilon, nu op naam van Motorola Solutions.
     ("Avigilon", &["00:18:85"]),
+    (
+        "EZVIZ",
+        &[
+            "0C:A6:4C", "20:BB:BC", "34:C6:DD", "38:F2:5D", "54:D6:0D", "58:8F:CF", "64:24:4D",
+            "64:F2:FB", "78:A6:A0", "78:C1:AE", "94:EC:13", "AC:1C:26", "EC:97:E0", "F4:70:18",
+            "FC:24:22",
+        ],
+    ),
+    // Hangzhou Huacheng, het consumentenmerk van Dahua.
+    (
+        "Imou",
+        &[
+            "00:D9:8B", "1C:4D:89", "30:24:50", "90:6A:94", "A8:31:62", "AC:3D:FA",
+        ],
+    ),
+    ("Tiandy", &["3C:DA:6D", "BC:51:6C", "E4:E6:6C"]),
+    // Vroeger Panasonic. Panasonic Connect staat er bewust niet in: die maakt ook beamers en laptops.
+    ("i-PRO", &["D4:2D:C5"]),
+    ("GeoVision", &["00:13:E2"]),
+    ("Arecont Vision", &["00:1A:07"]),
+    ("Dallmeier", &["00:0B:02"]),
+    ("ACTi", &["00:0F:7C"]),
+    ("Verkada", &["E0:A7:00"]),
+    ("Lorex", &["00:1F:54"]),
+    ("TVT", &["00:18:AE", "58:5B:69"]),
+    ("Sunell", &["00:1C:27"]),
+    ("Provision-ISR", &["A0:E0:25"]),
+    // Milesight staat er bewust niet in: bij IEEE staan alleen hun sensoren en gateways.
 ];
 
 /// Overige beveiligingsmerken: intercoms, toegangscontrole en alarmpanelen (GE Security, daarna
@@ -65,6 +93,12 @@ const OTHER_OUIS: &Brands = &[
     ("2N intercom", &["7C:1E:B3"]),
     // 00:13:CB gemeten op een Stentofon (12-11-2026).
     ("Zenitel intercom", &["00:13:CB", "C0:BA:E6"]),
+    ("Akuvox intercom", &["0C:11:05"]),
+    ("Commend intercom", &["00:0C:AB", "2C:2D:48", "BC:6A:44"]),
+    ("DoorBird intercom", &["58:D8:A7"]),
+    ("Siedle intercom", &["D4:E3:2C"]),
+    ("Fermax intercom", &["28:04:E0"]),
+    ("Aiphone intercom", &["00:0B:AA"]),
     // Bosch Access Systems. Bosch Security Systems (00:01:31, 00:04:63) staat er bewust niet in: dat
     // kan een camera of een alarmpaneel zijn.
     ("Bosch", &["00:10:17", "00:1B:86"]),
@@ -102,7 +136,7 @@ mod tests {
         assert_eq!(lookup_brand("3C:EF:8C:00:00:00"), Some("Dahua"));
         for oui in ["08:CC:81", "0C:75:D2", "04:EE:CD", "88:DE:39", "CC:13:F3"] {
             assert_eq!(
-                lookup_brand(&format!("{oui}:F6:34:54")),
+                lookup_brand(&format!("{oui}:00:00:01")),
                 Some("Hikvision"),
                 "{oui}"
             );
@@ -117,7 +151,7 @@ mod tests {
     #[test]
     fn other_oui_matches() {
         assert_eq!(
-            lookup_other_brand("00:17:55:00:00:05"),
+            lookup_other_brand("00:17:55:00:00:01"),
             Some("GE/Interlogix alarm")
         );
         assert_eq!(
@@ -129,7 +163,7 @@ mod tests {
     #[test]
     fn camera_lookup_ignores_other_ouis() {
         // Een alarm-OUI is géén camera.
-        assert_eq!(lookup_brand("00:17:55:00:00:05"), None);
+        assert_eq!(lookup_brand("00:17:55:00:00:01"), None);
         // Toegangscontrole van Bosch ook niet.
         assert_eq!(lookup_brand("00:1B:86:00:00:00"), None);
         assert_eq!(lookup_other_brand("00:1B:86:00:00:00"), Some("Bosch"));
@@ -139,6 +173,42 @@ mod tests {
     #[test]
     fn a_switch_or_phone_is_no_camera() {
         for mac in ["18:80:90:00:00:00", "24:18:1D:00:00:00"] {
+            assert_eq!(lookup_brand(mac).or(lookup_other_brand(mac)), None, "{mac}");
+        }
+    }
+
+    #[test]
+    fn less_common_camera_brands_are_known() {
+        for (mac, brand) in [
+            ("0C:A6:4C:00:00:01", "EZVIZ"),
+            ("90:6A:94:00:00:01", "Imou"),
+            ("BC:51:6C:00:00:01", "Tiandy"),
+            ("D4:2D:C5:00:00:01", "i-PRO"),
+            ("00:13:E2:00:00:01", "GeoVision"),
+            ("00:1A:07:00:00:01", "Arecont Vision"),
+            ("E0:A7:00:00:00:01", "Verkada"),
+        ] {
+            assert_eq!(lookup_brand(mac), Some(brand), "{mac}");
+        }
+    }
+
+    /// Een deurpost geeft ook beeld, maar is geen camera in de lijst.
+    #[test]
+    fn an_intercom_is_no_camera() {
+        for (mac, brand) in [
+            ("0C:11:05:00:00:01", "Akuvox intercom"),
+            ("58:D8:A7:00:00:01", "DoorBird intercom"),
+            ("D4:E3:2C:00:00:01", "Siedle intercom"),
+        ] {
+            assert_eq!((lookup_brand(mac), lookup_other_brand(mac)), (None, Some(brand)), "{mac}");
+        }
+    }
+
+    /// Zelfde naam als een cameramerk, ander soort apparaat: sensoren van Milesight, beamers en
+    /// laptops van Panasonic, toegangscontrole van Avigilon.
+    #[test]
+    fn other_products_of_a_camera_brand_are_no_camera() {
+        for mac in ["24:E1:24:00:00:01", "4C:36:4E:00:00:01", "70:1A:D5:00:00:01"] {
             assert_eq!(lookup_brand(mac).or(lookup_other_brand(mac)), None, "{mac}");
         }
     }

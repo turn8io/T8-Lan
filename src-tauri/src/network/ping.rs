@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::sync::OnceLock;
 
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::NetworkManagement::IpHelper::{IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY};
+use windows::Win32::Foundation::{GetLastError, HANDLE};
+use windows::Win32::NetworkManagement::IpHelper::{IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY, IP_REQ_TIMED_OUT};
 
 const REQUEST_DATA: [u8; 32] = [b'T'; 32];
 
@@ -57,8 +57,9 @@ pub fn ping_once(target: &str, timeout_ms: u32) -> PingResult {
     let mut reply_buf =
         vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + REQUEST_DATA.len() + 8];
 
-    let replies = unsafe {
-        IcmpSendEcho(
+    // De foutcode in hetzelfde blok: elke volgende Windows-aanroep kan hem overschrijven.
+    let (replies, failure) = unsafe {
+        let replies = IcmpSendEcho(
             handle,
             dest,
             REQUEST_DATA.as_ptr() as *const _,
@@ -67,22 +68,22 @@ pub fn ping_once(target: &str, timeout_ms: u32) -> PingResult {
             reply_buf.as_mut_ptr() as *mut _,
             reply_buf.len() as u32,
             timeout_ms,
-        )
+        );
+        (replies, GetLastError().0)
     };
 
     if replies == 0 {
-        return PingResult::err(target, timestamp_ms, "timeout");
+        // Zonder kabel of route verstuurt Windows niets; dat is iets anders dan geen antwoord.
+        let msg = if failure == IP_REQ_TIMED_OUT { "timeout".to_string() } else { unreachable(failure) };
+        return PingResult::err(target, timestamp_ms, msg);
     }
 
-    let reply: &ICMP_ECHO_REPLY = unsafe { &*(reply_buf.as_ptr() as *const ICMP_ECHO_REPLY) };
+    // SAFETY: er is een antwoord, dus Windows vulde deze structuur vooraan in de buffer. Als kopie
+    // gelezen, want een bytebuffer hoeft niet op 8 bytes uitgelijnd te zijn.
+    let reply: ICMP_ECHO_REPLY = unsafe { reply_buf.as_ptr().cast::<ICMP_ECHO_REPLY>().read_unaligned() };
 
     if reply.Status != 0 {
-        let code = reply.Status;
-        let msg = say!(
-            "Dit adres is niet bereikbaar. Controleer het adres, de kabel en de gateway. (code {code})",
-            "This address cannot be reached. Check the address, the cable and the gateway. (code {code})"
-        );
-        return PingResult::err(target, timestamp_ms, msg);
+        return PingResult::err(target, timestamp_ms, unreachable(reply.Status));
     }
 
     PingResult {
@@ -90,5 +91,39 @@ pub fn ping_once(target: &str, timeout_ms: u32) -> PingResult {
         timestamp_ms,
         rtt_ms: Some(reply.RoundTripTime),
         error: None,
+    }
+}
+
+fn unreachable(code: u32) -> String {
+    say!(
+        "Dit adres is niet bereikbaar. Controleer het adres, de kabel en de gateway. (code {code})",
+        "This address cannot be reached. Check the address, the cable and the gateway. (code {code})"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_pc_answers_itself() {
+        let result = ping_once("127.0.0.1", 1000);
+        assert!(result.rtt_ms.is_some(), "{result:?}");
+        assert_eq!(result.error, None);
+    }
+
+    /// Windows verstuurt niets naar 240.0.0.1, net als bij een kaart zonder kabel.
+    #[test]
+    fn nothing_sent_is_not_a_timeout() {
+        let result = ping_once("240.0.0.1", 200);
+        assert_eq!(result.rtt_ms, None);
+        assert_ne!(result.error.as_deref(), Some("timeout"));
+        assert!(result.error.is_some());
+    }
+
+    #[test]
+    fn a_wrong_address_is_named() {
+        let error = ping_once("192.168.1", 200).error.unwrap();
+        assert!(error.contains("192.168.1"), "{error}");
     }
 }

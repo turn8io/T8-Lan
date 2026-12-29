@@ -129,31 +129,27 @@ where
     }
 
     let targets: Vec<String> = hosts.iter().map(Ipv4Addr::to_string).collect();
-    let mut enrich_handles = Vec::new();
-    let mut done = 0usize;
-    let mut report = |n: usize| {
-        done = n;
-        Some((n, total))
-    };
-    if on_link {
+    let mut finder = Finder { iface, on_event: Arc::clone(&on_event), enriching: Vec::new() };
+    let done = if on_link {
         // Ronde 1: álle ARP-probes tegelijk, via de gekozen adapter. Ronde 2: alleen de
         // adressen die niet antwoordden, als vangnet tegen verloren broadcasts.
         let arp = move |ip_addr: &str| ip::check_ip_conflict(ip_addr, Some(iface)).ok().flatten().map(Some);
-        let silent = sweep(targets, ARP_MAX_WAIT, iface, arp, &on_event, &mut enrich_handles, &mut report);
+        let (silent, done) = finder.sweep(targets, ARP_MAX_WAIT, arp, true);
         if !silent.is_empty() {
             // Voortgang blijft op het niveau van ronde 1 staan; ronde 2 is kort.
-            sweep(silent, ARP_RETRY_WAIT, iface, arp, &on_event, &mut enrich_handles, &mut |_| None);
+            finder.sweep(silent, ARP_RETRY_WAIT, arp, false);
         }
+        done
     } else {
         let alive = move |ip_addr: &str| routed_alive(iface, ip_addr).then_some(None);
-        sweep(targets, ROUTED_MAX_WAIT, iface, alive, &on_event, &mut enrich_handles, &mut report);
-    }
+        finder.sweep(targets, ROUTED_MAX_WAIT, alive, true).1
+    };
     // Niet-geantwoorde adressen (leeg) tellen als afgerond voor de voortgangsbalk.
     if done < total {
         on_event(ScanEvent::Progress { done: total, total });
     }
 
-    wait_for(enrich_handles.into_iter().chain(listeners).collect(), FINISH_WAIT);
+    wait_for(finder.enriching.into_iter().chain(listeners).collect(), FINISH_WAIT);
 }
 
 /// Alles wat naast de sweep zijn eigen antwoorden verzamelt, elk op een eigen draad.
@@ -230,64 +226,65 @@ fn firewall_rule_present() -> bool {
         .is_ok_and(|out| out.to_lowercase().contains(&exe))
 }
 
-/// Eén ronde over `targets`: alle probes tegelijk, antwoorden via een channel, tot alle
-/// probes gemeld hebben of `max_wait` verstrijkt. `probe` geeft `Some(mac)` voor een bezet
-/// adres (`mac` is `None` als dat onbekend is, zoals achter een router) en `None` voor een
-/// leeg adres. Bezette adressen worden direct (parallel) verrijkt; `progress(n)` mag een
-/// voortgangsmelding teruggeven. Geeft de adressen terug die (nog) niet antwoordden.
-fn sweep<F, C>(
-    targets: Vec<String>,
-    max_wait: Duration,
+/// Wat alle rondes van één scan delen: de kaart, waar ontdekte apparaten heen gaan, en de
+/// draden die nog aan het verrijken zijn.
+struct Finder<F> {
     iface: Ipv4Addr,
-    probe: C,
-    on_event: &Arc<F>,
-    enrich_handles: &mut Vec<thread::JoinHandle<()>>,
-    progress: &mut dyn FnMut(usize) -> Option<(usize, usize)>,
-) -> Vec<String>
-where
-    F: Fn(ScanEvent) + Send + Sync + 'static,
-    C: Fn(&str) -> Option<Option<String>> + Send + Copy + 'static,
-{
-    let total = targets.len();
-    let mut pending: Vec<String> = targets.clone();
-    let (tx, rx) = mpsc::channel::<(String, Option<Option<String>>)>();
-    for ip_addr in targets {
-        let tx = tx.clone();
-        let _ = thread::Builder::new().stack_size(PROBE_STACK).spawn(move || {
-            let found = probe(&ip_addr);
-            let _ = tx.send((ip_addr, found));
-        });
-    }
-    drop(tx);
+    on_event: Arc<F>,
+    enriching: Vec<thread::JoinHandle<()>>,
+}
 
-    let deadline = Instant::now() + max_wait;
-    let mut done = 0usize;
-    while done < total {
-        let remaining = match deadline.checked_duration_since(Instant::now()) {
-            Some(r) if !r.is_zero() => r,
-            _ => break,
-        };
-        match rx.recv_timeout(remaining) {
-            Ok((ip_addr, found)) => {
-                done += 1;
-                if let Some((d, t)) = progress(done) {
-                    on_event(ScanEvent::Progress { done: d, total: t });
-                }
-                if let Some(mac) = found {
-                    pending.retain(|p| p != &ip_addr);
-                    let on_event = Arc::clone(on_event);
-                    // Lukt een draad niet (te veel tegelijk), dan mist dit apparaat; `thread::spawn`
-                    // zou het hele programma stoppen.
-                    let spawned = thread::Builder::new().spawn(move || {
-                        on_event(ScanEvent::Device(enrich(iface, &ip_addr, mac.as_deref())));
-                    });
-                    enrich_handles.extend(spawned);
-                }
-            }
-            Err(_) => break,
+impl<F: Fn(ScanEvent) + Send + Sync + 'static> Finder<F> {
+    /// Eén ronde over `targets`: alle probes tegelijk, antwoorden via een channel, tot alle
+    /// probes gemeld hebben of `max_wait` verstrijkt. `probe` geeft `Some(mac)` voor een bezet
+    /// adres (`mac` is `None` als dat onbekend is, zoals achter een router) en `None` voor een
+    /// leeg adres. Bezette adressen worden direct (parallel) verrijkt; met `report` meldt elk
+    /// antwoord de voortgang. Geeft de adressen die (nog) niet bezet bleken, en hoeveel er antwoordden.
+    fn sweep<C>(&mut self, targets: Vec<String>, max_wait: Duration, probe: C, report: bool) -> (Vec<String>, usize)
+    where
+        C: Fn(&str) -> Option<Option<String>> + Send + Copy + 'static,
+    {
+        let (iface, total) = (self.iface, targets.len());
+        let mut pending: Vec<String> = targets.clone();
+        let (tx, rx) = mpsc::channel::<(String, Option<Option<String>>)>();
+        for ip_addr in targets {
+            let tx = tx.clone();
+            let _ = thread::Builder::new().stack_size(PROBE_STACK).spawn(move || {
+                let found = probe(&ip_addr);
+                let _ = tx.send((ip_addr, found));
+            });
         }
+        drop(tx);
+
+        let deadline = Instant::now() + max_wait;
+        let mut done = 0usize;
+        while done < total {
+            let remaining = match deadline.checked_duration_since(Instant::now()) {
+                Some(r) if !r.is_zero() => r,
+                _ => break,
+            };
+            match rx.recv_timeout(remaining) {
+                Ok((ip_addr, found)) => {
+                    done += 1;
+                    if report {
+                        (self.on_event)(ScanEvent::Progress { done, total });
+                    }
+                    if let Some(mac) = found {
+                        pending.retain(|p| p != &ip_addr);
+                        let on_event = Arc::clone(&self.on_event);
+                        // Lukt een draad niet (te veel tegelijk), dan mist dit apparaat; `thread::spawn`
+                        // zou het hele programma stoppen.
+                        let spawned = thread::Builder::new().spawn(move || {
+                            on_event(ScanEvent::Device(enrich(iface, &ip_addr, mac.as_deref())));
+                        });
+                        self.enriching.extend(spawned);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        (pending, done)
     }
-    pending
 }
 
 /// Verrijk een bezet IP met merk/product en een eventuele klikbare webinterface. `mac` is
@@ -299,11 +296,11 @@ where
 /// ATS-alarmprobe (5555/32000) draaien we **alleen** als het apparaat géén camera/NVR is -
 /// zo sturen we nooit zo'n packet naar camera's.
 fn enrich(iface: Ipv4Addr, ip_addr: &str, mac: Option<&str>) -> DeviceInfo {
-    let device = |brand: Option<String>, rank: u8, is_camera: bool, detail, web_url| DeviceInfo {
+    let device = |brand: Option<String>, model, rank: u8, is_camera: bool, detail, web_url| DeviceInfo {
         ip: ip_addr.to_string(),
         rank: if brand.is_some() { rank } else { 0 },
         brand,
-        model: None,
+        model,
         is_camera,
         detail,
         web_url,
@@ -313,7 +310,7 @@ fn enrich(iface: Ipv4Addr, ip_addr: &str, mac: Option<&str>) -> DeviceInfo {
     // andere app draait, willen we weten dat 7001 een NX-server is.
     if let Some(product) = probe::nx_fingerprint(iface, ip_addr) {
         let url = format!("https://{ip_addr}:{}/static/index.html#/", probe::NX_PORT);
-        return device(Some(product), rank::FINGERPRINT, true, None, Some(url));
+        return device(Some(product), None, rank::FINGERPRINT, true, None, Some(url));
     }
 
     // Webpoorten één keer checken: bepalen de klikbare URL en of een http-probe zin heeft.
@@ -322,9 +319,7 @@ fn enrich(iface: Ipv4Addr, ip_addr: &str, mac: Option<&str>) -> DeviceInfo {
     let url = web_url(ip_addr, http_open, https_open);
 
     if let Some(ic) = intercom::fingerprint(ip_addr, http_open, https_open) {
-        let mut dev = device(Some(ic.brand), rank::FINGERPRINT, false, Some(ic.detail), Some(ic.web_url));
-        dev.model = ic.model;
-        return dev;
+        return device(Some(ic.brand), ic.model, rank::FINGERPRINT, false, Some(ic.detail), Some(ic.web_url));
     }
 
     // Cameraherkenning via MAC-OUI (gratis) + RTSP-poort 554. Is het een camera, dan
@@ -332,25 +327,23 @@ fn enrich(iface: Ipv4Addr, ip_addr: &str, mac: Option<&str>) -> DeviceInfo {
     // gaf heeft RTSP open; die houdt zijn eigen merk en is geen "camera, merk onbekend".
     let rtsp_open = || probe::port_open(iface, ip_addr, 554, PORT_TIMEOUT);
     if let Some((brand, is_camera)) = with_video(mac, rtsp_open) {
-        return device(brand.map(str::to_string), rank::OUI, is_camera, None, url);
+        return device(brand.map(str::to_string), None, rank::OUI, is_camera, None, url);
     }
 
     // Geen camera → misschien een Devantech-relaiskaart (TCP 17494, alleen lezen).
     if let Some((model, detail)) = devantech::fingerprint(iface, ip_addr) {
-        let mut dev = device(Some(devantech::BRAND.to_string()), rank::FINGERPRINT, false, Some(detail), url);
-        dev.model = Some(model);
-        return dev;
+        return device(Some(devantech::BRAND.to_string()), Some(model), rank::FINGERPRINT, false, Some(detail), url);
     }
 
     // Geen camera of relaiskaart → kandidaat-alarmpaneel. ATS-identify (Aritech/Carrier) op poort 5555,
     // fallback 32000: type/generatie/firmware op regel 2, paneelnaam op regel 3 (detail).
     if let Some((label, panel_name)) = probe::ats_fingerprint(iface, ip_addr) {
-        return device(Some(label), rank::FINGERPRINT, false, Some(panel_name), url);
+        return device(Some(label), None, rank::FINGERPRINT, false, Some(panel_name), url);
     }
 
     // Geen ATS-antwoord → val terug op een eventueel beveiligingsmerk via de OUI.
     let brand = mac.and_then(oui::lookup_other_brand).map(str::to_string);
-    device(brand, rank::OUI, false, None, url)
+    device(brand, None, rank::OUI, false, None, url)
 }
 
 /// Merk van een apparaat met beeld, en of het een camera is. `None` als het geen beeld geeft.

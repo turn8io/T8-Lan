@@ -39,9 +39,20 @@ pnpm-debug.log*
 # Build-output van onze release-stap (vaste-naam installer staat onder target/, al genegeerd)
 *.exe
 !.release/*.exe
+# De proefversie (ongetekend, voor de test-pc) staat lokaal in .release/proefversie, nooit in de publieke repo
+/.release/proefversie/
 
 # Code-signing pakket (Azure Trusted Signing): lokaal, nooit in de publieke repo
 Signing/
 
 # Eigen takenlijst: alleen op schijf, nooit in de publieke repo
 /TAKEN.md
+
+# Werkafspraken en de updatestraat: intern (mappen van deze pc), nooit in de publieke repo
+/CLAUDE.md
+/updatestraat/
+
+# Omgevingsbestanden met sleutels of wachtwoorden: nooit in de publieke repo
+.env
+.env.*
+!.env.example

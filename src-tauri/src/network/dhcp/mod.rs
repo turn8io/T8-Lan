@@ -24,8 +24,8 @@ mod serve;
 
 pub use pool::DhcpConfig;
 
+use crate::changes;
 use crate::network::hotspot::HotspotInfo;
-use crate::network::ip;
 use crate::recovery;
 use crate::switching::{self, PreviousConfig};
 use leases::{Lease, Shared};
@@ -67,12 +67,15 @@ struct Running {
     shared: Arc<Mutex<Shared>>,
     adapter: String,
     restore: PreviousConfig,
+    /// Wij zetten het adres erop, en niet de hotspot of de gebruiker.
+    borrowed: bool,
     pool: Pool,
 }
 
 /// Door Tauri beheerde servertoestand (één server tegelijk). De hotspot staat er los van:
 /// die kan draaien zonder DHCP-server (apparaten met een vast IP) en de UI moet dat blijven
 /// zien, dus hij hoort bij de status en niet bij de draaiende server.
+#[derive(Default)]
 pub struct DhcpServer {
     inner: Mutex<Option<Running>>,
     hotspot: Mutex<Option<HotspotInfo>>,
@@ -80,14 +83,6 @@ pub struct DhcpServer {
 }
 
 impl DhcpServer {
-    pub fn new() -> Self {
-        Self {
-            inner: Mutex::new(None),
-            hotspot: Mutex::new(None),
-            rival: Mutex::new(None),
-        }
-    }
-
     pub fn is_running(&self) -> bool {
         self.inner.lock().map(|g| g.is_some()).unwrap_or(false)
     }
@@ -136,6 +131,9 @@ impl DhcpServer {
     ///
     /// Is er al een andere DHCP-server, dan blijft alles zoals het was en staat die in
     /// [`DhcpStatus::rival`]. Met `beside_rival` start hij toch.
+    ///
+    /// Alleen met de beurt van [`switching::wait_turn`], zoals `dhcp_start` en `hotspot_start` doen:
+    /// daarom mag `is_running` vooraf kijken en het slot pas later genomen worden.
     pub fn start(
         &self,
         app: &AppHandle,
@@ -177,13 +175,10 @@ impl DhcpServer {
             && restore.subnet.as_deref() == Some(&pool.mask.to_string())
             && restore.gateway.is_none();
         if !already_set {
-            recovery::remember_dhcp(pool.server.to_string(), restore.clone());
-            ip::claim_static_no_gateway(
-                adapter_name,
-                &pool.server.to_string(),
-                &pool.mask.to_string(),
-            )
-            .inspect_err(|_| recovery::forget_dhcp())?;
+            if !recovery::remember_dhcp(pool.server.to_string(), restore.clone()) {
+                switching::notice(app, &recovery::no_safety_net());
+            }
+            changes::borrow(adapter_name, pool.server, pool.mask).inspect_err(|_| recovery::forget_dhcp())?;
         }
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -214,11 +209,17 @@ impl DhcpServer {
             shared,
             adapter: adapter_name.to_string(),
             restore,
+            borrowed: !already_set,
             pool,
         });
         drop(guard);
         emit_status(app, self.status());
         Ok(())
+    }
+
+    /// Laat het venster zien hoe het nu staat.
+    pub fn announce(&self, app: &AppHandle) {
+        emit_status(app, self.status());
     }
 
     /// Stop de server en zet de adapter terug op de vorige configuratie.
@@ -234,18 +235,18 @@ impl DhcpServer {
         if let Some(t) = run.thread.take() {
             let _ = t.join();
         }
-        let result = switching::apply_config(app, &run.restore);
+        // Via het hulpdeel hoort een adres dat er al stond bij de hotspot; die geeft het zelf terug.
+        let result = if run.borrowed || changes::helper().is_none() {
+            switching::tell_restoring(app, &run.adapter);
+            changes::give_back(&run.restore)
+        } else {
+            Ok(())
+        };
         if result.is_ok() {
             recovery::forget_dhcp();
         }
         emit_status(app, self.status());
         result
-    }
-}
-
-impl Default for DhcpServer {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -262,7 +263,6 @@ fn stopped_by_rival(app: &AppHandle, run: &Arc<AtomicBool>, card: &str, ip: Ipv4
         }
         server.set_rival(Some(ip));
         let restored = server.stop(&app);
-        let _ = crate::tray::rebuild(&app);
         crate::tray::show_main(&app, None);
         let _ = app.emit(RIVAL_EVENT, serde_json::json!({ "ip": ip, "adapter": card }));
         if let Err(e) = restored {

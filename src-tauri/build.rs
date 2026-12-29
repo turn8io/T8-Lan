@@ -1,9 +1,8 @@
-// Embed a Windows manifest that requires administrator privileges.
-// netsh (IP/DNS changes) needs an elevated token. With this manifest Windows
-// shows the standard UAC shield on the exe and prompts automatically on launch
-// — no in-app relaunch needed. When started via the scheduled task (RL HIGHEST)
-// the process is already elevated, so no prompt appears at login.
-const ADMIN_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+// Het manifest voor beide programma's (T8-Lan.exe en T8-Lan-hulp.exe): starten met de rechten van
+// wie het start. Staat de dienst er, dan heeft T8-Lan genoeg aan een gewone gebruiker. Staat hij er
+// niet, dan vraagt T8-Lan zelf om beheerdersrechten (src/main.rs). Bij aanmelden start de taak het
+// dan al als beheerder, dus zonder vraag.
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
   <dependency>
     <dependentAssembly>
@@ -13,7 +12,7 @@ const ADMIN_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone=
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>
@@ -35,7 +34,7 @@ const ADMIN_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone=
 </assembly>"#;
 
 fn main() {
-    let windows = tauri_build::WindowsAttributes::new().app_manifest(ADMIN_MANIFEST);
+    let windows = tauri_build::WindowsAttributes::new().app_manifest(MANIFEST);
     tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
         .expect("failed to run tauri-build");
 }

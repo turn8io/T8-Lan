@@ -1,8 +1,11 @@
-//! Autostart via de Windows Taakplanner.
+//! Starten met Windows, op een van twee manieren.
 //!
-//! Waarom geen Run-registersleutel: T8-Lan vereist admin (manifest `requireAdministrator`)
-//! en Windows start zulke programma's stilletjes NIET vanuit de Run-sleutel. Een taak met
-//! "hoogste rechten" bij aanmelden werkt wel, zonder UAC-prompt.
+//! - **Met de dienst** (`helper/`) heeft T8-Lan genoeg aan een gewone gebruiker, en dan volstaat een
+//!   regel in de Run-sleutel van die gebruiker.
+//! - **Zonder de dienst** moet T8-Lan als beheerder starten. Vanuit de Run-sleutel zou Windows dat
+//!   bij elke aanmelding vragen. Een taak met "hoogste rechten" start zonder die vraag.
+//!
+//! Er staat er altijd maar een: met allebei start T8-Lan twee keer.
 //!
 //! Waarom een XML-definitie i.p.v. `schtasks /Create /SC ONLOGON`: de standaardinstellingen
 //! van `schtasks /Create` zijn ongeschikt voor een tray-app die altijd moet draaien:
@@ -10,17 +13,18 @@
 //! Dat verklaart waarom T8-Lan op laptops na een herstart (of na drie dagen) weg was.
 //! De XML hieronder zet die beperkingen expliciet uit.
 //!
-//! De app is de enige eigenaar van de taak: bij elke start (release-build) wordt hij
+//! De app is de enige eigenaar van beide: bij elke start (release-build) wordt het
 //! opnieuw geregistreerd zodat het pad naar de exe en de instellingen altijd kloppen. De
-//! installer roept `T8-Lan.exe --register-autostart` aan zodat de taak ook bestaat als de
+//! installer roept `T8-Lan.exe --register-autostart` aan zodat het ook bestaat als de
 //! gebruiker de app na installatie niet direct opent.
 
 use crate::network::netsh;
-use std::path::{Path, PathBuf};
-use windows::core::GUID;
-use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::{
-    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+use crate::helper;
+use std::path::Path;
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
+use windows::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
 };
 
 const TASK_NAME: &str = "T8-Lan";
@@ -29,24 +33,72 @@ const XML_FILE: &str = "autostart-taak.xml";
 
 /// Zet autostart aan of uit. Idempotent.
 pub fn apply(enabled: bool) -> Result<(), String> {
-    if enabled {
-        register()
-    } else {
-        unregister()
+    let run = RUN.remove();
+    if !enabled {
+        return unregister().and(run);
+    }
+    if !helper::available() {
+        return register();
+    }
+    // Een taak van voor de dienst kan alleen een beheerder weghalen. Lukt dat nu niet, dan start die
+    // taak T8-Lan straks als beheerder, en die ruimt hem op.
+    if unregister().is_err() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(crate::text::unexpected)?;
+    RUN.write(&exe)
+}
+
+/// `true` als T8-Lan met Windows start.
+pub fn is_registered() -> bool {
+    RUN.exists() || has_task()
+}
+
+fn has_task() -> bool {
+    schtasks(&["/Query", "/TN", TASK_NAME]).is_ok()
+}
+
+/// Een regel in de Run-sleutel van de gebruiker. In de proeven een andere sleutel.
+struct RunLine {
+    key: PCWSTR,
+}
+
+const RUN: RunLine = RunLine { key: w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run") };
+const RUN_VALUE: PCWSTR = w!("T8-Lan");
+
+impl RunLine {
+    /// Tussen aanhalingstekens, anders zoekt Windows bij `C:\Program Files` eerst naar `C:\Program`.
+    fn write(&self, exe: &Path) -> Result<(), String> {
+        let command = HSTRING::from(format!("\"{}\"", exe.display()));
+        // Met de afsluitende nul erbij; die staat achter elke HSTRING.
+        let size = (command.len() as u32 + 1) * 2;
+        let text = Some(command.as_ptr().cast());
+        // SAFETY: alle teksten eindigen op een nul en leven tot na de aanroep.
+        written(unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, self.key, RUN_VALUE, REG_SZ.0, text, size) })
+    }
+
+    /// Er niet staan is geen fout.
+    fn remove(&self) -> Result<(), String> {
+        // SAFETY: gewone aanroep; alle teksten eindigen op een nul.
+        let gone = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, self.key, RUN_VALUE) };
+        if gone == ERROR_FILE_NOT_FOUND { Ok(()) } else { written(gone) }
+    }
+
+    fn exists(&self) -> bool {
+        // SAFETY: alleen de vraag of het er staat; Windows schrijft niets terug.
+        unsafe { RegGetValueW(HKEY_CURRENT_USER, self.key, RUN_VALUE, RRF_RT_REG_SZ, None, None, None) }.is_ok()
     }
 }
 
-/// `true` als de taak bestaat.
-pub fn is_registered() -> bool {
-    schtasks(&["/Query", "/TN", TASK_NAME]).is_ok()
+fn written(code: WIN32_ERROR) -> Result<(), String> {
+    code.ok().map_err(|e| failed(&e.message()))
 }
 
 fn register() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(crate::text::unexpected)?;
     // De taak start de exe als beheerder. Buiten Program Files kan elk gewoon programma de exe
     // vervangen, en zou het zo zelf beheerder worden.
-    let protected = [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86];
-    if !protected.iter().filter_map(known_folder).any(|dir| is_inside(&exe, &dir)) {
+    if !crate::util::in_program_files(&exe) {
         // Ook een taak van een oudere versie mag dan niet blijven staan.
         let _ = unregister();
         return Err(say!(
@@ -70,25 +122,9 @@ fn register() -> Result<(), String> {
     result
 }
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
-    // SAFETY: Windows geeft een tekst met nul aan het eind, die we na het kopiëren vrijgeven.
-    unsafe {
-        let text = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
-        let path = text.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(text.as_ptr() as *const _));
-        path
-    }
-}
-
-/// Windows kijkt niet naar hoofdletters, `Path::starts_with` wel.
-fn is_inside(exe: &Path, dir: &Path) -> bool {
-    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-    lower(exe).starts_with(lower(dir))
-}
-
 fn unregister() -> Result<(), String> {
     // Een niet-bestaande taak is geen fout: het doel (geen autostart) is dan al bereikt.
-    if !is_registered() {
+    if !has_task() {
         return Ok(());
     }
     schtasks(&["/Delete", "/TN", TASK_NAME, "/F"])
@@ -104,7 +140,7 @@ fn current_user() -> String {
     }
 }
 
-fn task_xml(exe: &PathBuf, user: &str) -> String {
+fn task_xml(exe: &Path, user: &str) -> String {
     let exe = xml_escape(&exe.to_string_lossy());
     let user = xml_escape(user);
     format!(
@@ -174,17 +210,18 @@ fn write_utf16(path: &std::path::Path, text: &str) -> Result<(), String> {
     for unit in text.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
-    std::fs::write(path, bytes).map_err(|e| say!(
-        "Starten met Windows instellen lukte niet. Probeer het opnieuw. ({e})",
-        "Could not set up starting with Windows. Try again. ({e})"
-    ))
+    std::fs::write(path, bytes).map_err(|e| failed(&e.to_string()))
 }
 
 fn schtasks(args: &[&str]) -> Result<(), String> {
-    netsh::output("schtasks.exe", args).map(|_| ()).map_err(|e| say!(
-        "Starten met Windows instellen lukte niet. Probeer het opnieuw. ({e})",
-        "Could not set up starting with Windows. Try again. ({e})"
-    ))
+    netsh::output("schtasks.exe", args).map(|_| ()).map_err(|e| failed(&e.to_string()))
+}
+
+fn failed(reason: &str) -> String {
+    say!(
+        "Starten met Windows instellen lukte niet. Probeer het opnieuw. ({reason})",
+        "Could not set up starting with Windows. Try again. ({reason})"
+    )
 }
 
 #[cfg(test)]
@@ -193,7 +230,7 @@ mod tests {
 
     #[test]
     fn xml_contains_exe_user_and_no_battery_limits() {
-        let xml = task_xml(&PathBuf::from(r"C:\Program Files\T8-Lan\T8-Lan.exe"), r"PC\bert");
+        let xml = task_xml(Path::new(r"C:\Program Files\T8-Lan\T8-Lan.exe"), r"PC\bert");
         assert!(xml.contains(r"<Command>C:\Program Files\T8-Lan\T8-Lan.exe</Command>"));
         assert!(xml.contains(r"<UserId>PC\bert</UserId>"));
         assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
@@ -205,17 +242,28 @@ mod tests {
     }
 
     #[test]
-    fn only_program_files_counts_as_inside() {
-        let dir = known_folder(&FOLDERID_ProgramFiles).expect("Program Files");
-        let exe = PathBuf::from(dir.join(r"T8-Lan\T8-Lan.exe").to_string_lossy().to_uppercase());
-        assert!(is_inside(&exe, &dir));
-        assert!(!is_inside(Path::new(r"D:\Tools\T8-Lan.exe"), &dir));
-        assert!(!is_inside(Path::new(r"C:\Program Files Kwaad\T8-Lan.exe"), Path::new(r"C:\Program Files")));
+    fn a_line_for_an_ordinary_user() {
+        use windows::Win32::System::Registry::RegDeleteKeyW;
+        let name = HSTRING::from(format!("Software\\T8-Lan-proef-{}", crate::util::pseudo_uuid()));
+        let run = RunLine { key: PCWSTR(name.as_ptr()) };
+        assert!(!run.exists());
+        run.write(Path::new(r"C:\Program Files\T8-Lan\T8-Lan.exe")).unwrap();
+        assert!(run.exists());
+        let mut text = [0u16; 64];
+        let mut size = size_of_val(&text) as u32;
+        let into = Some(text.as_mut_ptr().cast());
+        let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, run.key, RUN_VALUE, RRF_RT_REG_SZ, None, into, Some(&mut size)) };
+        assert!(read.is_ok());
+        let text = String::from_utf16_lossy(&text[..size as usize / 2]);
+        assert_eq!(text.trim_end_matches('\0'), r#""C:\Program Files\T8-Lan\T8-Lan.exe""#);
+        assert_eq!((run.remove(), run.exists()), (Ok(()), false));
+        assert_eq!(run.remove(), Ok(()), "twee keer weghalen is geen fout");
+        let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, run.key) };
     }
 
     #[test]
     fn xml_escapes_special_chars() {
-        let xml = task_xml(&PathBuf::from(r"C:\A&B\T8-Lan.exe"), "x<y");
+        let xml = task_xml(Path::new(r"C:\A&B\T8-Lan.exe"), "x<y");
         assert!(xml.contains(r"C:\A&amp;B\T8-Lan.exe"));
         assert!(xml.contains("x&lt;y"));
     }

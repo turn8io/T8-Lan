@@ -1,6 +1,10 @@
 //! Kleine, modulebrede helpers zonder eigen domein.
 
+use std::path::{Component, Path, PathBuf};
 use tauri::async_runtime::JoinHandle;
+use windows::core::GUID;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 use tokio::sync::Mutex as TokioMutex;
 
 /// Huidige tijd in milliseconden sinds de UNIX-epoch (0 als de klok vóór 1970 staat).
@@ -11,7 +15,7 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Een MAC-adres als tekst: "50:E5:38:00:00:04".
+/// Een MAC-adres als tekst: "50:E5:38:00:00:01".
 pub fn mac_text(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
@@ -100,9 +104,56 @@ pub fn mangled(sample: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
+/// Een map van Windows zelf, niet uit een omgevingsvariabele die een ander kan zetten.
+pub fn known_folder(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: Windows geeft een tekst met nul aan het eind, die we na het kopiëren een keer vrijgeven.
+    unsafe {
+        let text = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = text.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(text.0.cast()));
+        path
+    }
+}
+
+/// Staat dit in Program Files of Program Files (x86)? Daar schrijft alleen een beheerder, dus mogen de
+/// dienst en de taak met hoogste rechten het starten; elders kan een gewoon programma het vervangen.
+/// Zonder `..`, per padonderdeel, en zonder op hoofdletters te letten, net als Windows zelf.
+pub fn in_program_files(path: &Path) -> bool {
+    let plain = !path.components().any(|c| c == Component::ParentDir);
+    plain && [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86].iter().filter_map(known_folder).any(|dir| inside(path, &dir))
+}
+
+fn inside(path: &Path, dir: &Path) -> bool {
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    lower(path).starts_with(lower(dir))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nooit iets starten met hoogste rechten uit een map waar een gewoon programma kan schrijven.
+    #[test]
+    fn only_program_files_counts() {
+        let dir = known_folder(&FOLDERID_ProgramFiles).expect("Program Files");
+        let x86 = known_folder(&FOLDERID_ProgramFilesX86).expect("Program Files (x86)");
+        assert!(in_program_files(&dir.join(r"T8-Lan\T8-Lan-hulp.exe")));
+        assert!(in_program_files(&x86.join(r"T8-Lan\T8-Lan.exe")));
+        let upper = PathBuf::from(dir.join(r"T8-Lan\T8-Lan.exe").to_string_lossy().to_uppercase());
+        assert!(in_program_files(&upper), "hoofdletters tellen niet, net als bij Windows");
+        for bad in [
+            PathBuf::from(r"D:\Downloads\T8-Lan-hulp.exe"),
+            PathBuf::from(r"T8-Lan-hulp.exe"),
+            PathBuf::from(r"Program Files\T8-Lan\T8-Lan.exe"),
+            dir.join(r"..\Users\Public\T8-Lan-hulp.exe"),
+            dir.join(r"T8-Lan\..\..\Users\Public\T8-Lan.exe"),
+            PathBuf::from(format!(r"{}-na\T8-Lan-hulp.exe", dir.display())),
+            PathBuf::from(format!(r"{} Kwaad\T8-Lan.exe", dir.display())),
+            std::env::current_exe().unwrap(),
+        ] {
+            assert!(!in_program_files(&bad), "{}", bad.display());
+        }
+    }
 
     #[test]
     fn pseudo_uuid_has_uuid_shape_and_is_unique() {

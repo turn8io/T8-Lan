@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ipc, type PingResult } from "../lib/ipc";
 import { subscribe } from "../lib/events";
 import { isValidIpv4 } from "../lib/ip";
@@ -17,11 +17,15 @@ export default function PingTab() {
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<PingResult[]>([]);
 
+  const open = useRef(true);
+
   useEffect(() => {
+    open.current = true;
     const stopListening = subscribe<PingResult>("ping-result", (result) =>
       setResults((prev) => [...prev.slice(-(HISTORY - 1)), result]),
     );
     return () => {
+      open.current = false;
       stopListening();
       ipc.pingStop().catch(() => {});
     };
@@ -42,6 +46,8 @@ export default function PingTab() {
     setResults([]);
     try {
       await ipc.pingStop();
+      // Het tabblad kan intussen dicht zijn; dan zou het pingen doorlopen zonder dat iemand het ziet.
+      if (!open.current) return;
       await ipc.pingStart(tgt);
       setRunning(true);
     } catch (e) {

@@ -119,9 +119,12 @@
   border-radius: 6px;
   padding: 7px 8px;
 }
-.dns-toggle-cell {
-  justify-self: end;
-  display: inline-flex;
+/* Over beide kolommen: anders maakt deze lange tekst de DNS-velden te smal voor een adres. */
+.dns-toggle-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 .dns-server-input {
   min-width: 0;

@@ -46,7 +46,7 @@ export default function DhcpTab() {
         <ConfigRow
           field="pool_size"
           cfg={cfg}
-          shown={`${cfg.pool_size}${poolEnd ? ` (.${poolEnd})` : ""}`}
+          shown={`${cfg.pool_size}${poolEnd ? ` (${t("dhcp.upTo")} .${poolEnd})` : ""}`}
           locked={locked}
           persist={persist}
         />

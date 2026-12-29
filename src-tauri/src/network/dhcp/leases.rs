@@ -22,7 +22,8 @@ pub enum LeaseState {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Lease {
-    pub ip: String,
+    /// Gaat als tekst naar het venster, net als een `String`.
+    pub ip: Ipv4Addr,
     pub mac: String,
     pub hostname: Option<String>,
     pub vendor: Option<String>,
@@ -48,8 +49,8 @@ pub fn handle(req: &Packet, pool: &Pool, s: &mut Shared, now: i64) -> Option<(u8
     let mac = req.mac();
     match req.msg_type? {
         DHCPDISCOVER => {
-            let ip = choose_ip(s, pool, &mac, req.opt_ipv4(OPT_REQUESTED_IP), now)?;
-            upsert_lease(s, &mac, ip, LeaseState::Offered, now + OFFER_HOLD_MS, req, now);
+            let ip = choose_ip(s, pool, &mac, req.opt_ipv4(OPT_REQUESTED_IP))?;
+            upsert_lease(s, req, ip, LeaseState::Offered, now + OFFER_HOLD_MS, now);
             Some((DHCPOFFER, build_reply(req, pool, DHCPOFFER, Some(ip))))
         }
         DHCPREQUEST => {
@@ -64,13 +65,7 @@ pub fn handle(req: &Packet, pool: &Pool, s: &mut Shared, now: i64) -> Option<(u8
             let requested = req
                 .opt_ipv4(OPT_REQUESTED_IP)
                 .or_else(|| (!req.ciaddr.is_unspecified()).then_some(req.ciaddr))?;
-            let free_for_mac = pool.contains(requested)
-                && !s.declined.contains_key(&u32::from(requested))
-                && !s
-                    .leases
-                    .iter()
-                    .any(|l| l.ip == requested.to_string() && l.mac != mac);
-            if !free_for_mac {
+            if !free_for(s, pool, requested, &mac) {
                 s.leases.retain(|l| l.mac != mac);
                 return Some((DHCPNAK, build_reply(req, pool, DHCPNAK, None)));
             }
@@ -81,7 +76,7 @@ pub fn handle(req: &Packet, pool: &Pool, s: &mut Shared, now: i64) -> Option<(u8
                 terms.lease_secs = terms.lease_secs.min(UNKNOWN_LEASE_SECS);
             }
             let expires = now + i64::from(terms.lease_secs) * 1000;
-            upsert_lease(s, &mac, requested, LeaseState::Bound, expires, req, now);
+            upsert_lease(s, req, requested, LeaseState::Bound, expires, now);
             Some((DHCPACK, build_reply(req, &terms, DHCPACK, Some(requested))))
         }
         DHCPRELEASE => {
@@ -91,7 +86,7 @@ pub fn handle(req: &Packet, pool: &Pool, s: &mut Shared, now: i64) -> Option<(u8
         DHCPDECLINE => {
             // Een apparaat weigert alleen het adres dat het zelf van ons kreeg; anders legt één
             // apparaat de hele pool plat.
-            let own = |ip: &Ipv4Addr| s.leases.iter().any(|l| l.mac == mac && l.ip == ip.to_string());
+            let own = |ip: &Ipv4Addr| s.leases.iter().any(|l| l.mac == mac && l.ip == *ip);
             if let Some(ip) = req.opt_ipv4(OPT_REQUESTED_IP).filter(own) {
                 s.declined.insert(u32::from(ip), now + DECLINE_HOLD_MS);
             }
@@ -108,58 +103,36 @@ fn expire(s: &mut Shared, now: i64) {
     s.declined.retain(|_, until| *until > now);
 }
 
-/// Kies een adres: eerst een bestaande lease van dit MAC, dan het gevraagde adres als
-/// dat vrij is, anders het eerste vrije adres in de pool.
-fn choose_ip(
-    s: &Shared,
-    pool: &Pool,
-    mac: &str,
-    requested: Option<Ipv4Addr>,
-    now: i64,
-) -> Option<Ipv4Addr> {
-    if let Some(l) = s.leases.iter().find(|l| l.mac == mac) {
-        if let Ok(ip) = l.ip.parse::<Ipv4Addr>() {
-            if pool.contains(ip) {
-                return Some(ip);
-            }
-        }
-    }
-    let is_free = |ip: Ipv4Addr| {
-        pool.contains(ip)
-            && !s.declined.get(&u32::from(ip)).is_some_and(|until| *until > now)
-            && !s.leases.iter().any(|l| l.ip == ip.to_string())
-    };
-    if let Some(r) = requested.filter(|r| is_free(*r)) {
-        return Some(r);
-    }
-    (pool.first..=pool.last)
-        .map(Ipv4Addr::from)
-        .find(|ip| is_free(*ip))
+/// Mag `mac` dit adres hebben: in de pool, niet geweigerd, en niet van een ander apparaat. Verlopen
+/// weigeringen en leases zijn al weg (`expire` draait eerst).
+fn free_for(s: &Shared, pool: &Pool, ip: Ipv4Addr, mac: &str) -> bool {
+    pool.contains(ip) && !s.declined.contains_key(&u32::from(ip)) && !s.leases.iter().any(|l| l.ip == ip && l.mac != mac)
 }
 
-fn upsert_lease(
-    s: &mut Shared,
-    mac: &str,
-    ip: Ipv4Addr,
-    state: LeaseState,
-    expires_ms: i64,
-    req: &Packet,
-    now: i64,
-) {
-    let hostname = req.opt_string(OPT_HOSTNAME);
-    let vendor = req.opt_string(OPT_VENDOR_CLASS);
+/// Kies een adres: eerst een bestaande lease van dit MAC, dan het gevraagde adres als
+/// dat vrij is, anders het eerste vrije adres in de pool.
+fn choose_ip(s: &Shared, pool: &Pool, mac: &str, requested: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    if let Some(l) = s.leases.iter().find(|l| l.mac == mac && pool.contains(l.ip)) {
+        return Some(l.ip);
+    }
+    let free = |ip: &Ipv4Addr| free_for(s, pool, *ip, mac);
+    requested.filter(free).or_else(|| (pool.first..=pool.last).map(Ipv4Addr::from).find(free))
+}
+
+fn upsert_lease(s: &mut Shared, req: &Packet, ip: Ipv4Addr, state: LeaseState, expires_ms: i64, now: i64) {
+    let mac = req.mac();
     // Eén lease per MAC; en het adres mag niet ook bij een ander MAC hangen.
-    s.leases.retain(|l| l.mac != mac && l.ip != ip.to_string());
+    s.leases.retain(|l| l.mac != mac && l.ip != ip);
     s.leases.push(Lease {
-        ip: ip.to_string(),
-        mac: mac.to_string(),
-        hostname,
-        vendor,
+        ip,
+        hostname: req.opt_string(OPT_HOSTNAME),
+        vendor: req.opt_string(OPT_VENDOR_CLASS),
+        mac,
         state,
         since_ms: now,
         expires_ms,
     });
-    s.leases.sort_by_key(|l| l.ip.parse::<Ipv4Addr>().map(u32::from).unwrap_or(0));
+    s.leases.sort_by_key(|l| u32::from(l.ip));
 }
 
 #[cfg(test)]

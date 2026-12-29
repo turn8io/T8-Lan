@@ -57,10 +57,12 @@ where
     Ok(())
 }
 
-/// Bind op 0.0.0.0:37020 (vereist om multicast te ontvangen), join de SADP-groep en kies
-/// expliciet de scan-adapter als multicast-interface.
+/// Bind op het adres van de scan-adapter, poort 37020, join de SADP-groep op die kaart en
+/// stuur ook via die kaart. Windows levert multicast af op een socket met een eigen adres,
+/// zolang de groep op die kaart gejoind is. Zo luistert T8-Lan niet op de andere kaarten
+/// van de pc, en komt een Hikvision uit een ander netwerk niet in de lijst.
 fn bind_socket(iface: Ipv4Addr) -> std::io::Result<UdpSocket> {
-    let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, SADP_PORT);
+    let addr = SocketAddrV4::new(iface, SADP_PORT);
     let socket = listen::bind(addr, true, Duration::from_millis(400))?;
     socket.join_multicast_v4(&SADP_GROUP, &iface)?;
     let _ = socket.set_multicast_if_v4(&iface);
@@ -157,10 +159,18 @@ fn model_from_sn(sn: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Alleen op de kaart van de scan, nooit op alle kaarten. Loopback staat er altijd.
+    #[test]
+    fn listens_only_on_the_card_of_the_scan() {
+        let card = Ipv4Addr::LOCALHOST;
+        let socket = bind_socket(card).expect("poort 37020 vrij en multicast op loopback");
+        assert_eq!(socket.local_addr().unwrap(), SocketAddrV4::new(card, SADP_PORT).into());
+    }
+
     const SAMPLE: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?><ProbeMatch>\
 <Types>inquiry</Types><DeviceType>1</DeviceType>\
 <DeviceDescription>DS-2CD2143G0-I</DeviceDescription>\
-<DeviceSN>DS-2CD2143G0-I20190101AAWR123456789</DeviceSN><MAC>50-E5-38-00-00-04</MAC>\
+<DeviceSN>DS-2CD2143G0-I20190101AAWR123456789</DeviceSN><MAC>50-E5-38-00-00-01</MAC>\
 <IPv4Address>192.168.1.64</IPv4Address><HttpPort>80</HttpPort>\
 <Activated>false</Activated><SoftwareVersion>V5.5.160build 230101</SoftwareVersion></ProbeMatch>";
 
@@ -172,7 +182,7 @@ mod tests {
     #[test]
     fn parses_model_ip_link_and_detail() {
         let (key, dev) = crate::text::in_language("en", || parse_probe_match(SAMPLE, |_| true)).expect("moet parsen");
-        assert_eq!(key, "50:e5:38:00:00:04");
+        assert_eq!(key, "50:e5:38:00:00:01");
         assert_eq!(dev.ip, "192.168.1.64");
         assert_eq!(dev.brand.as_deref(), Some("Hikvision"));
         assert_eq!(dev.model.as_deref(), Some("DS-2CD2143G0-I"));

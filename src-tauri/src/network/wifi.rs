@@ -1,3 +1,6 @@
+//! Wat de WiFi-kaarten van deze pc zeggen: met welk netwerk ze verbonden zijn, welke netwerken er
+//! in de buurt zijn, en of de driver nog een hotspot met de oude techniek kan maken.
+
 use std::ffi::c_void;
 use windows::core::{BOOL, GUID};
 use windows::Win32::Foundation::HANDLE;
@@ -5,7 +8,7 @@ use windows::Win32::NetworkManagement::WiFi::{
     wlan_intf_opcode_current_connection, wlan_intf_opcode_hosted_network_capable,
     wlan_interface_state_connected, WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory,
     WlanGetAvailableNetworkList, WlanOpenHandle, WlanQueryInterface, DOT11_SSID,
-    WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
+    WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST, WLAN_INTF_OPCODE,
 };
 
 /// WLAN client API-versie (v2; vereist op Windows Vista en nieuwer).
@@ -62,8 +65,8 @@ fn ssid_to_string(dot11: &DOT11_SSID) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Returns the SSID currently associated on each WiFi interface (typically 0 or 1).
-/// Empty vec means "no WiFi connection".
+/// De netwerknaam waarmee elke WiFi-kaart nu verbonden is (meestal nul of een). Leeg: geen
+/// WiFi-verbinding.
 pub fn current_ssids() -> Result<Vec<String>, String> {
     let mut ssids = Vec::new();
     for_each_interface(|handle, guid| {
@@ -74,40 +77,38 @@ pub fn current_ssids() -> Result<Vec<String>, String> {
     Ok(ssids)
 }
 
-fn query_ssid(handle: HANDLE, guid: &GUID) -> Option<String> {
+/// Vraag Windows iets over een kaart. `read` krijgt het antwoord in de vorm die bij `opcode` hoort;
+/// daarna geven we het terug aan Windows. `None` als Windows niets zegt.
+fn query<T>(handle: HANDLE, guid: &GUID, opcode: WLAN_INTF_OPCODE, read: impl FnOnce(*const c_void) -> T) -> Option<T> {
     let mut data_size = 0u32;
     let mut data_ptr: *mut c_void = std::ptr::null_mut();
-
+    // SAFETY: alle plekken zijn geldig; bij code 0 wijst `data_ptr` naar een blok van Windows.
     let r = unsafe {
-        WlanQueryInterface(
-            handle,
-            guid as *const GUID,
-            wlan_intf_opcode_current_connection,
-            None,
-            &mut data_size,
-            &mut data_ptr,
-            None,
-        )
+        WlanQueryInterface(handle, guid as *const GUID, opcode, None, &mut data_size, &mut data_ptr, None)
     };
-
     if r != 0 || data_ptr.is_null() {
         return None;
     }
+    let answer = read(data_ptr.cast_const());
+    // SAFETY: het blok komt van WlanQueryInterface en wordt hierna niet meer gelezen.
+    unsafe { WlanFreeMemory(data_ptr) };
+    Some(answer)
+}
 
-    unsafe {
-        let conn: &WLAN_CONNECTION_ATTRIBUTES = &*(data_ptr as *const WLAN_CONNECTION_ATTRIBUTES);
-        let ssid = if conn.isState == wlan_interface_state_connected {
+fn query_ssid(handle: HANDLE, guid: &GUID) -> Option<String> {
+    query(handle, guid, wlan_intf_opcode_current_connection, |data| {
+        // SAFETY: bij dit opcode geeft Windows een WLAN_CONNECTION_ATTRIBUTES.
+        let conn = unsafe { &*data.cast::<WLAN_CONNECTION_ATTRIBUTES>() };
+        if conn.isState == wlan_interface_state_connected {
             ssid_to_string(&conn.wlanAssociationAttributes.dot11Ssid)
         } else {
             None
-        };
-        WlanFreeMemory(data_ptr);
-        ssid
-    }
+        }
+    })
+    .flatten()
 }
 
-/// Returns a de-duplicated list of SSIDs that are currently in range
-/// (across all WiFi interfaces).
+/// De netwerknamen die nu in de buurt zijn, van alle WiFi-kaarten samen, elk een keer.
 pub fn list_available_networks() -> Result<Vec<String>, String> {
     let mut ssids: Vec<String> = Vec::new();
     for_each_interface(|handle, guid| collect_networks(handle, guid, &mut ssids))?;
@@ -150,25 +151,7 @@ pub fn hosted_network_capable() -> Vec<GUID> {
 }
 
 fn query_hosted_capable(handle: HANDLE, guid: &GUID) -> bool {
-    let mut data_size = 0u32;
-    let mut data_ptr: *mut c_void = std::ptr::null_mut();
-    let r = unsafe {
-        WlanQueryInterface(
-            handle,
-            guid as *const GUID,
-            wlan_intf_opcode_hosted_network_capable,
-            None,
-            &mut data_size,
-            &mut data_ptr,
-            None,
-        )
-    };
-    if r != 0 || data_ptr.is_null() {
-        return false;
-    }
-    unsafe {
-        let capable = (*(data_ptr as *const BOOL)).as_bool();
-        WlanFreeMemory(data_ptr);
-        capable
-    }
+    // SAFETY: bij dit opcode geeft Windows een BOOL.
+    query(handle, guid, wlan_intf_opcode_hosted_network_capable, |data| unsafe { *data.cast::<BOOL>() }.as_bool())
+        .unwrap_or(false)
 }

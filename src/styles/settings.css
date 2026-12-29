@@ -103,3 +103,14 @@
   border: 1px solid var(--border);
   border-radius: 4px;
 }
+
+/* De opdracht om een assistent toe te voegen: lang pad, mag afbreken, met de hand te selecteren. */
+.mcp-command {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+  user-select: text;
+  /* Het stuk voor Claude Desktop is meerdere regels JSON. */
+  white-space: pre-wrap;
+}

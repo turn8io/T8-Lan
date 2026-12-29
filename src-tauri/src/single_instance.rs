@@ -8,9 +8,10 @@
 //! Taakplanner-taak naast een handmatige start) zet het event en stopt direct, zónder
 //! een tweede tray-icoon. De eerste instantie wacht op dat event en toont zijn venster.
 
+use crate::recovery::rights::Rights;
 use crate::tray;
 use tauri::AppHandle;
-use windows::core::PCWSTR;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
@@ -21,6 +22,8 @@ use windows::Win32::System::Threading::{
 /// gebruiker elkaar wél zien.
 const MUTEX_NAME: &str = "Local\\T8-Lan-SingleInstance";
 const SHOW_EVENT_NAME: &str = "Local\\T8-Lan-ShowWindow";
+/// Windows (SY) en beheer (BA) alles; wie op deze pc is aangemeld (IU) mag seinen, meer niet.
+const SHOW_RIGHTS: PCWSTR = w!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0002;;;IU)");
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -40,29 +43,34 @@ pub fn claim_primary() -> bool {
         Ok(_handle) if !already => true,
         // Mutex bestaat al (of kon niet gemaakt worden terwijl hij bestaat): tweede start.
         _ => {
-            signal_show();
+            wake_running();
             false
         }
     }
 }
 
 /// Vraag de draaiende instantie om zijn venster te tonen. Faalt stil als er (net) geen
-/// draaiende instantie is.
-fn signal_show() {
+/// draaiende instantie is, en geeft dan `false`.
+pub fn wake_running() -> bool {
     let name = wide(SHOW_EVENT_NAME);
     // SAFETY: zie `claim_primary`.
-    if let Ok(ev) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) } {
-        let _ = unsafe { SetEvent(ev) };
-        let _ = unsafe { windows::Win32::Foundation::CloseHandle(ev) };
-    }
+    let Ok(ev) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) }) else { return false };
+    let woken = unsafe { SetEvent(ev) }.is_ok();
+    let _ = unsafe { windows::Win32::Foundation::CloseHandle(ev) };
+    woken
 }
 
 /// Start de wachtthread die bij elk show-signaal het hoofdvenster naar voren haalt.
 pub fn watch_show_requests(app: AppHandle) {
     let name = wide(SHOW_EVENT_NAME);
     // Auto-reset event: na elke WaitForSingleObject weer "uit", dus één show per signaal.
-    // SAFETY: zie `claim_primary`.
-    let Ok(ev) = (unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())) }) else {
+    // Met eigen rechten: draait dit T8-Lan als beheerder, dan kan een gewone tweede start het
+    // anders niet seinen en gebeurt er niets.
+    let rights = Rights::new(SHOW_RIGHTS).ok();
+    let attributes = rights.as_ref().map(Rights::attributes);
+    let attributes = attributes.as_ref().map(std::ptr::from_ref);
+    // SAFETY: zie `claim_primary`; de rechten leven tot na de aanroep.
+    let Ok(ev) = (unsafe { CreateEventW(attributes, false, false, PCWSTR(name.as_ptr())) }) else {
         return;
     };
     let raw = ev.0 as usize;
