@@ -2,11 +2,13 @@
 //! Houdt gateway-berekening, DNS, recents-bijwerken, tray-tooltip en events
 //! op één plek zodat alle triggers identiek gedrag vertonen.
 
+use crate::network::dhcp::DhcpServer;
 use crate::network::{adapter, dns, ip};
 use crate::settings::{self, DnsPreset, DnsSettings, GatewayMode, RecentIp, Settings};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
@@ -21,7 +23,7 @@ fn toast_hotkey(app: &AppHandle, body: &str) {
         .show();
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreviousConfig {
     pub adapter_name: String,
     pub was_dhcp: bool,
@@ -44,6 +46,74 @@ impl UndoState {
     }
 }
 
+/// Eén wijziging aan de netwerkkaarten tegelijk: twee netsh-opdrachten door elkaar geven een
+/// half ingestelde kaart, en een dubbele klik maakt "ongedaan maken" onbruikbaar.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Wacht op je beurt om een netwerkkaart te wijzigen.
+pub fn wait_turn() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Als [`wait_turn`], maar met een foutmelding als er al een wijziging loopt.
+pub fn take_turn() -> Result<MutexGuard<'static, ()>, String> {
+    match TURN.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(say!(
+            "Er loopt nog een andere wijziging. Wacht even en probeer het opnieuw.",
+            "Another change is still running. Wait a moment and try again."
+        )),
+    }
+}
+
+/// De beurt bij de start, voor `work` op een eigen draad: Windows kan er lang over doen en het
+/// venster wacht daar niet op. Komt pas terug als die draad de beurt heeft, zodat er niets voor
+/// kan dringen.
+pub fn first_turn(work: impl FnOnce() + Send + 'static) {
+    let (ready, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _turn = wait_turn();
+        let _ = ready.send(());
+        work();
+    });
+    let _ = wait.recv();
+}
+
+/// De beurt bij het afsluiten. Hooguit tien seconden wachten: een lopende wissel werkt aan het
+/// eind het systeemvak bij en heeft daar de hoofddraad voor nodig, die hier staat te wachten.
+pub fn last_turn() -> Option<MutexGuard<'static, ()>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match take_turn() {
+            Ok(turn) => return Some(turn),
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// De beurt voor een wissel van `adapter_name`. Een wifi-regel wacht, een klik of sneltoets
+/// niet. Zolang de eigen DHCP-server op de kaart draait, blijft die kaart zoals hij is.
+fn turn_for(app: &AppHandle, adapter_name: &str, trigger: &str) -> Result<MutexGuard<'static, ()>, String> {
+    let turn = if trigger == "ssid" { wait_turn() } else { take_turn()? };
+    not_serving(app, adapter_name)?;
+    Ok(turn)
+}
+
+/// Fout als de eigen DHCP-server op deze kaart draait.
+pub fn not_serving(app: &AppHandle, adapter_name: &str) -> Result<(), String> {
+    match app.try_state::<Arc<DhcpServer>>().and_then(|s| s.adapter()) {
+        Some(serving) if serving == adapter_name => {
+            Err(say!(
+                "De DHCP-server draait op {adapter_name}. Zet die eerst uit op het tabblad DHCP.",
+                "The DHCP server is running on {adapter_name}. Switch it off on the DHCP tab first."
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn capture_current(adapter_name: &str) -> Option<PreviousConfig> {
     let adapters = adapter::list_adapters().ok()?;
     let a = adapters.into_iter().find(|a| a.friendly_name == adapter_name)?;
@@ -60,10 +130,16 @@ pub fn capture_current(adapter_name: &str) -> Option<PreviousConfig> {
 /// en door de DHCP-server (herstel bij stoppen). Een statische config zonder gateway
 /// (zoals de DHCP-server die zelf zet) wordt ook zonder gateway hersteld.
 pub fn apply_config(app: &AppHandle, cfg: &PreviousConfig) -> Result<(), String> {
-    crate::tray::update_tooltip(
-        app,
-        &format!("T8-Lan — herstelt config op {}...", cfg.adapter_name),
-    );
+    let card = &cfg.adapter_name;
+    crate::tray::update_tooltip(app, &say!(
+        "T8-Lan: zet {card} terug...",
+        "T8-Lan: restoring {card}..."
+    ));
+    restore(cfg)
+}
+
+/// Hetzelfde zonder de melding bij het systeemvak, voor als dat er nog niet is.
+pub fn restore(cfg: &PreviousConfig) -> Result<(), String> {
     if cfg.was_dhcp {
         ip::set_dhcp(&cfg.adapter_name)?;
         let _ = dns::set_dhcp_dns(&cfg.adapter_name);
@@ -76,7 +152,10 @@ pub fn apply_config(app: &AppHandle, cfg: &PreviousConfig) -> Result<(), String>
         (Some(ip_addr), Some(subnet), None) => {
             ip::set_static_no_gateway(&cfg.adapter_name, ip_addr, subnet)
         }
-        _ => Err("Config onvolledig — kan niet herstellen".into()),
+        _ => Err(say!(
+            "De vorige instelling is niet compleet. Stel de netwerkkaart zelf in op het tabblad Adapter.",
+            "The previous setting is incomplete. Set the network card yourself on the Adapter tab."
+        )),
     }
 }
 
@@ -100,10 +179,13 @@ pub fn compute_gateway(ip: &str, subnet: &str, s: &Settings) -> Result<String, S
             .gateway_manual
             .clone()
             .filter(|g| !g.is_empty())
-            .ok_or_else(|| "handmatige gateway ontbreekt".into());
+            .ok_or_else(|| say!(
+                "Vul eerst een gateway in op het tabblad Adapter.",
+                "Enter a gateway on the Adapter tab first."
+            ));
     }
-    let ip_addr: Ipv4Addr = ip.parse().map_err(|e| format!("IP parse: {e}"))?;
-    let mask_addr: Ipv4Addr = subnet.parse().map_err(|e| format!("subnet parse: {e}"))?;
+    let ip_addr: Ipv4Addr = ip.parse().map_err(|_| ip::bad_ip(ip))?;
+    let mask_addr: Ipv4Addr = subnet.parse().map_err(|_| ip::bad_mask(subnet))?;
     let network = u32::from(ip_addr) & u32::from(mask_addr);
     let host_bits = !u32::from(mask_addr);
     let host = match s.gateway_mode {
@@ -120,10 +202,11 @@ pub(crate) fn resolve_dns(dns: &DnsSettings) -> (String, Option<String>) {
         DnsPreset::Google => ("8.8.8.8".into(), Some("8.8.4.4".into())),
         DnsPreset::Opendns => ("208.67.222.222".into(), Some("208.67.220.220".into())),
         DnsPreset::Quad9 => ("9.9.9.9".into(), Some("149.112.112.112".into())),
-        DnsPreset::Custom => (
-            dns.custom_primary.clone().unwrap_or_default(),
-            dns.custom_secondary.clone(),
-        ),
+        DnsPreset::Custom => {
+            // Een oudere versie bewaarde bij elke toetsaanslag, dus er kan een half adres staan.
+            let valid = |s: &Option<String>| s.clone().filter(|s| s.parse::<Ipv4Addr>().is_ok());
+            (valid(&dns.custom_primary).unwrap_or_default(), valid(&dns.custom_secondary))
+        }
     }
 }
 
@@ -152,9 +235,24 @@ fn emit_result(app: &AppHandle, ok: bool, msg: String, trigger: &str) {
     );
 }
 
+/// Een gelukte wissel; bij een sneltoets is het venster vaak dicht, dus dan ook een Windows-melding.
+fn done(app: &AppHandle, trigger: &str, msg: String) {
+    if trigger == "hotkey" {
+        toast_hotkey(app, &format!("✓ {msg}"));
+    }
+    emit_result(app, true, msg, trigger);
+}
+
+pub fn no_card_chosen() -> String {
+    say!(
+        "Er is nog geen netwerkkaart gekozen. Kies er een op het tabblad Adapter.",
+        "No network card has been chosen yet. Choose one on the Adapter tab."
+    )
+}
+
 /// Markeer een mislukte switch: optionele hotkey-toast en een `switch-result`-event
 /// met de foutmelding. Gedeeld door alle faalpaden.
-fn fail(app: &AppHandle, trigger: &str, msg: String) {
+pub fn fail(app: &AppHandle, trigger: &str, msg: String) {
     if trigger == "hotkey" {
         toast_hotkey(app, &format!("✗ {msg}"));
     }
@@ -163,15 +261,16 @@ fn fail(app: &AppHandle, trigger: &str, msg: String) {
 
 /// Switch the given adapter to DHCP. Blocking — call from a worker thread.
 pub fn do_dhcp(app: &AppHandle, adapter_name: &str, trigger: &str) {
+    let _turn = match turn_for(app, adapter_name, trigger) {
+        Ok(turn) => turn,
+        Err(e) => return fail(app, trigger, e),
+    };
     record_undo(app, adapter_name);
-    crate::tray::update_tooltip(app, &format!("T8-Lan — switching {adapter_name} to DHCP..."));
+    crate::tray::update_tooltip(app, &say!("T8-Lan: zet {adapter_name} op DHCP...", "T8-Lan: switching {adapter_name} to DHCP..."));
     match ip::set_dhcp(adapter_name) {
         Ok(()) => {
             let _ = dns::set_dhcp_dns(adapter_name);
-            if trigger == "hotkey" {
-                toast_hotkey(app, &format!("✓ DHCP on {adapter_name}"));
-            }
-            emit_result(app, true, format!("DHCP on {adapter_name}"), trigger);
+            done(app, trigger, say!("DHCP op {adapter_name}", "DHCP on {adapter_name}"));
         }
         Err(e) => fail(app, trigger, e),
     }
@@ -180,18 +279,24 @@ pub fn do_dhcp(app: &AppHandle, adapter_name: &str, trigger: &str) {
 /// Switch the given adapter to a static IP, applying subnet/gateway/DNS from
 /// settings and updating the recents list. Blocking — call from a worker thread.
 pub fn do_static(app: &AppHandle, adapter_name: &str, ip_addr: &str, trigger: &str) {
-    record_undo(app, adapter_name);
-    let mut s = settings::load(app).unwrap_or_default();
+    let _turn = match turn_for(app, adapter_name, trigger) {
+        Ok(turn) => turn,
+        Err(e) => return fail(app, trigger, e),
+    };
+    let s = settings::load(app).unwrap_or_default();
     let subnet = s.subnet.clone();
+    if let Err(e) = ip::check_static(ip_addr, &subnet) {
+        return fail(app, trigger, e);
+    }
     let gateway = match compute_gateway(ip_addr, &subnet, &s) {
         Ok(g) => g,
         Err(e) => {
-            fail(app, trigger, format!("gateway error: {e}"));
-            return;
+            return fail(app, trigger, e);
         }
     };
+    record_undo(app, adapter_name);
 
-    crate::tray::update_tooltip(app, &format!("T8-Lan — switching to {ip_addr}..."));
+    crate::tray::update_tooltip(app, &say!("T8-Lan: stelt {ip_addr} in...", "T8-Lan: setting {ip_addr}..."));
 
     match ip::set_static(adapter_name, ip_addr, &subnet, &gateway) {
         Ok(()) => {
@@ -201,13 +306,9 @@ pub fn do_static(app: &AppHandle, adapter_name: &str, ip_addr: &str, trigger: &s
                     let _ = dns::set_static_dns(adapter_name, &p, sec.as_deref());
                 }
             }
-            bump_recent(&mut s, adapter_name, ip_addr);
-            let _ = settings::save(app, &s);
+            let _ = settings::update(app, |s| bump_recent(s, adapter_name, ip_addr));
             let _ = crate::tray::rebuild(app);
-            if trigger == "hotkey" {
-                toast_hotkey(app, &format!("✓ Static {ip_addr} on {adapter_name}"));
-            }
-            emit_result(app, true, format!("Static {ip_addr} on {adapter_name}"), trigger);
+            done(app, trigger, say!("Statisch {ip_addr} op {adapter_name}", "Static {ip_addr} on {adapter_name}"));
         }
         Err(e) => fail(app, trigger, e),
     }
@@ -239,13 +340,13 @@ pub fn tray_status(app: &AppHandle) -> (String, Option<u32>) {
     };
     let text = match selected {
         Some(a) => {
-            let mode = if a.is_dhcp { "DHCP" } else { "Static" };
+            let mode = if a.is_dhcp { "DHCP".into() } else { say!("Statisch", "Static") };
             match &a.current_ip {
                 Some(ip) => format!("{mode} {ip}"),
-                None => format!("{mode} - no IP"),
+                None => say!("{mode}, geen IP", "{mode}, no IP"),
             }
         }
-        None => "no adapter".to_string(),
+        None => say!("geen netwerkkaart", "no network card"),
     };
     (text, rtt)
 }
@@ -272,6 +373,42 @@ pub fn selected_adapter_name(app: &AppHandle) -> Option<String> {
 mod tests {
     use super::*;
     use crate::settings::GatewayMode;
+
+    /// Er is maar een beurt in het hele programma; proeven die hem pakken gaan na elkaar.
+    static ALONE: Mutex<()> = Mutex::new(());
+
+    /// H2: opruimen bij de start mag het venster niet ophouden, en er mag niets voordringen.
+    #[test]
+    fn slow_clean_up_holds_the_turn_but_not_the_start() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let (finish, slow) = std::sync::mpsc::channel::<()>();
+        let started = Instant::now();
+        first_turn(move || {
+            let _ = slow.recv_timeout(Duration::from_secs(5));
+        });
+        assert!(started.elapsed() < Duration::from_secs(2), "de start wacht op het opruimen");
+        assert!(take_turn().is_err(), "een wissel dringt voor tijdens het opruimen");
+        drop(finish);
+        drop(wait_turn());
+    }
+
+    #[test]
+    fn only_one_switch_at_a_time() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let first = take_turn().unwrap();
+        assert!(take_turn().is_err());
+        drop(first);
+        assert!(take_turn().is_ok());
+    }
+
+    #[test]
+    fn a_half_typed_dns_server_is_not_used() {
+        let mut dns = Settings::default().dns;
+        dns.preset = DnsPreset::Custom;
+        dns.custom_primary = Some("1.1.".into());
+        dns.custom_secondary = Some("9.9.9.9".into());
+        assert_eq!(resolve_dns(&dns), (String::new(), Some("9.9.9.9".into())));
+    }
 
     fn settings_with(mode: GatewayMode, manual: Option<&str>) -> Settings {
         let mut s = Settings::default();

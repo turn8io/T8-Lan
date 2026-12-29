@@ -10,6 +10,17 @@ const ASSUMED_TASKBAR_HEIGHT: i32 = 48;
 pub const DEFAULT_WIDTH: f64 = 240.0;
 pub const DEFAULT_HEIGHT: f64 = 350.0;
 
+/// Vergeet elke `WEBVIEW2_`-variabele, voordat het eerste venster er is. WebView2 laadt daarmee
+/// onderdelen uit een andere map of zet een poort open om mee te kijken. Elk programma van deze
+/// gebruiker kan ze zetten, en ons venster kan meer dan zo'n programma. Een beheerder kan het nog
+/// steeds via het register.
+pub fn forget_webview_overrides() {
+    let ours = |name: &std::ffi::OsStr| name.to_string_lossy().to_ascii_uppercase().starts_with("WEBVIEW2_");
+    for (name, _) in std::env::vars_os().filter(|(name, _)| ours(name)) {
+        std::env::remove_var(name);
+    }
+}
+
 /// Zet het venster terug op de compacte standaardmaat.
 pub fn reset_size(window: &WebviewWindow) {
     let _ = window.set_size(LogicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT));
@@ -80,7 +91,8 @@ pub fn position_near_point(window: &WebviewWindow, click_x: f64, click_y: f64) {
     if y < mon_y + edge {
         y = cy + edge;
     }
-    y = y.clamp(mon_y + edge, mon_y + mon_h - h - edge);
+    // Geen `clamp`: die stopt het programma op een scherm dat lager is dan het venster.
+    y = y.min(mon_y + mon_h - h - edge).max(mon_y + edge);
 
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
@@ -128,4 +140,24 @@ fn is_within_any_monitor(window: &WebviewWindow, pos: &WindowPos) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webview_settings_of_others_are_forgotten() {
+        let of_others = ["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WebView2_User_Data_Folder"];
+        for name in of_others {
+            std::env::set_var(name, "x");
+        }
+        std::env::set_var("T8LAN_PROEF_WEBVIEW2_", "x");
+        forget_webview_overrides();
+        for name in of_others {
+            assert_eq!(std::env::var_os(name), None, "{name}");
+        }
+        assert!(std::env::var_os("T8LAN_PROEF_WEBVIEW2_").is_some(), "alleen die van WebView2");
+        assert!(std::env::var_os("PATH").is_some());
+    }
 }

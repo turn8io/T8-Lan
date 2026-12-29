@@ -1,45 +1,43 @@
 import { useEffect, useState } from "react";
-import { useStore } from "../store";
-import { ipc, isValidIpv4, type SsidRule } from "../lib/ipc";
+import { useStore, flash } from "../store";
+import { ipc, type SsidRule } from "../lib/ipc";
+import { isHostIp } from "../lib/ip";
+import { changeSettings } from "../lib/settings";
 import { t } from "../lib/i18n";
+import DraftInput, { type Check } from "../components/DraftInput";
+import Loading from "../components/Loading";
 import Select from "../components/Select";
+
+const RULE_IP: Check = { ok: (v) => v === "" || isHostIp(v), error: "invalid.ip" };
+
+/** Zet het volgen van WiFi-netwerken aan of uit; alleen nodig zolang er regels zijn. */
+const watch = (on: boolean) =>
+  ipc.ssidWatcherSetEnabled(on).catch((e) => flash(String(e), "err"));
 
 export default function WifiTab() {
   const settings = useStore((s) => s.settings);
-  const setSettings = useStore((s) => s.setSettings);
   const [networks, setNetworks] = useState<string[]>([]);
 
   useEffect(() => {
     ipc.listWifiNetworks().then(setNetworks).catch(() => setNetworks([]));
   }, []);
 
-  if (!settings) return <p className="hint">{t("common.loading")}</p>;
+  if (!settings) return <Loading />;
 
-  const persist = async (next: typeof settings) => {
-    setSettings(next);
-    await ipc.saveSettings(next).catch(console.error);
-  };
+  const setRules = (change: (rules: SsidRule[]) => SsidRule[]) =>
+    changeSettings((s) => ({ ssid_rules: change(s.ssid_rules) }));
 
   const addRule = async () => {
-    const next = {
-      ...settings,
-      ssid_rules: [...settings.ssid_rules, { ssid: "", action: { type: "dhcp" } as const }],
-    };
-    await persist(next);
-    if (settings.ssid_rules.length === 0) await ipc.ssidWatcherSetEnabled(true).catch(console.error);
+    const saved = await setRules((rules) => [...rules, { ssid: "", action: { type: "dhcp" } }]);
+    if (saved && settings.ssid_rules.length === 0) await watch(true);
   };
 
-  const updateRule = async (idx: number, patch: Partial<SsidRule>) => {
-    await persist({
-      ...settings,
-      ssid_rules: settings.ssid_rules.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
-    });
-  };
+  const updateRule = (idx: number, patch: Partial<SsidRule>) =>
+    setRules((rules) => rules.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
 
   const removeRule = async (idx: number) => {
-    const remaining = settings.ssid_rules.filter((_, i) => i !== idx);
-    await persist({ ...settings, ssid_rules: remaining });
-    if (remaining.length === 0) await ipc.ssidWatcherSetEnabled(false).catch(console.error);
+    const saved = await setRules((rules) => rules.filter((_, i) => i !== idx));
+    if (saved && settings.ssid_rules.length === 1) await watch(false);
   };
 
   return (
@@ -83,22 +81,21 @@ function SsidRow({
   onRemove,
 }: {
   rule: SsidRule;
-  onChange: (patch: Partial<SsidRule>) => void;
+  onChange: (patch: Partial<SsidRule>) => Promise<boolean>;
   onRemove: () => void;
 }) {
   const isStatic = rule.action.type === "static-ip";
   const ipVal = isStatic ? (rule.action as { value: string }).value : "";
-  const ipValid = ipVal === "" || isValidIpv4(ipVal);
 
   return (
     <li className="ssid-card">
       <div className="ssid-card__top">
-        <input
+        <DraftInput
           className="input ssid-card__ssid"
           list="ssid-networks"
           placeholder="SSID..."
           value={rule.ssid}
-          onChange={(e) => onChange({ ssid: e.target.value })}
+          onSave={(ssid) => onChange({ ssid })}
         />
         <Select
           className="ssid-card__action"
@@ -122,11 +119,12 @@ function SsidRow({
         </button>
       </div>
       {isStatic && (
-        <input
-          className={`input mono ssid-card__ip ${!ipValid ? "input--invalid" : ""}`}
+        <DraftInput
+          className="input mono ssid-card__ip"
           placeholder="192.168.1.100"
           value={ipVal}
-          onChange={(e) => onChange({ action: { type: "static-ip", value: e.target.value } })}
+          check={RULE_IP}
+          onSave={(value) => onChange({ action: { type: "static-ip", value } })}
         />
       )}
     </li>

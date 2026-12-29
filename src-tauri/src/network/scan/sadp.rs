@@ -7,10 +7,10 @@
 //!
 //! Bewust "rustig": geen sweep, geen poort-bruteforce — één broadcast + luisteren.
 
-use super::{rank, DeviceInfo};
-use socket2::{Domain, Protocol, Socket, Type};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::time::{Duration, Instant};
+use super::xml::text_of;
+use super::{listen, rank, DeviceInfo};
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::time::Duration;
 
 const SADP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 const SADP_PORT: u16 = 37020;
@@ -36,55 +36,32 @@ fn inquiry() -> String {
 ///
 /// Geeft een fout terug als poort 37020 bezet is of de multicast-join mislukt; de
 /// aanroeper meldt dat aan de monteur, de rest van de scan loopt gewoon door.
-pub fn discover<F>(iface: Ipv4Addr, listen: Duration, on_device: F) -> std::io::Result<()>
+pub fn discover<F, R>(iface: Ipv4Addr, listen: Duration, in_range: R, on_device: F) -> std::io::Result<()>
 where
     F: Fn(DeviceInfo),
+    R: Fn(Ipv4Addr) -> bool,
 {
     let socket = bind_socket(iface)?;
-
-    let dest: SocketAddr = SocketAddrV4::new(SADP_GROUP, SADP_PORT).into();
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(400)));
-
-    let start = Instant::now();
-    let deadline = start + listen;
-    let mut next_probe = start; // eerste inquiry direct bij t=0
-    let mut sent = 0usize;
-    // v3.1-antwoorden (met Salt e.d.) zijn fors groter dan de oude 4 KiB.
-    let mut buf = [0u8; 8192];
-    // Ontdubbelen op MAC (elk apparaat antwoordt op elke probe, soms per interface);
-    // terugval op IP als een firmware geen MAC meestuurt.
-    let mut seen: Vec<String> = Vec::new();
     let inquiry = inquiry();
-
-    while Instant::now() < deadline {
-        let now = Instant::now();
-        if now >= next_probe {
-            let _ = socket.send_to(inquiry.as_bytes(), dest);
-            sent += 1;
-            next_probe = now + if sent < BURST_COUNT { BURST_GAP } else { PROBE_INTERVAL };
-        }
-
-        // Read-timeout (Err) → opnieuw proberen tot de deadline.
-        if let Ok((n, _)) = socket.recv_from(&mut buf) {
-            let xml = String::from_utf8_lossy(&buf[..n]);
-            if let Some((key, dev)) = parse_probe_match(&xml) {
-                if !seen.contains(&key) {
-                    seen.push(key);
-                    on_device(dev);
-                }
-            }
-        }
-    }
+    let mut sent = 0usize;
+    let ask = || {
+        let _ = socket.send_to(inquiry.as_bytes(), SocketAddrV4::new(SADP_GROUP, SADP_PORT));
+        sent += 1;
+        if sent < BURST_COUNT { BURST_GAP } else { PROBE_INTERVAL }
+    };
+    let read = |data: &[u8], from: Ipv4Addr| {
+        // Een apparaat spreekt voor zichzelf, of voor een adres in het bereik dat we scannen.
+        parse_probe_match(&String::from_utf8_lossy(data), |ip| ip == from || in_range(ip))
+    };
+    listen::ask_and_listen(&socket, listen, ask, read, on_device);
     Ok(())
 }
 
 /// Bind op 0.0.0.0:37020 (vereist om multicast te ontvangen), join de SADP-groep en kies
 /// expliciet de scan-adapter als multicast-interface.
 fn bind_socket(iface: Ipv4Addr) -> std::io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.set_reuse_address(true)?;
-    let bind_addr: SocketAddr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, SADP_PORT).into();
-    socket.bind(&bind_addr.into())?;
+    let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, SADP_PORT);
+    let socket = listen::bind(addr, true, Duration::from_millis(400))?;
     socket.join_multicast_v4(&SADP_GROUP, &iface)?;
     let _ = socket.set_multicast_if_v4(&iface);
     let _ = socket.set_multicast_loop_v4(false);
@@ -94,12 +71,12 @@ fn bind_socket(iface: Ipv4Addr) -> std::io::Result<UdpSocket> {
 /// Parse een SADP-`ProbeMatch` naar `(ontdubbelsleutel, DeviceInfo)`. `None` voor alles
 /// wat geen ProbeMatch met IPv4 is (onze eigen `Probe`-echo, een ander SADP-type, junk).
 /// De sleutel is de MAC (kleine letters, dubbele punten), of het IP als die ontbreekt.
-fn parse_probe_match(xml: &str) -> Option<(String, DeviceInfo)> {
+fn parse_probe_match(xml: &str, believable: impl Fn(Ipv4Addr) -> bool) -> Option<(String, DeviceInfo)> {
     if !xml.contains("<ProbeMatch") {
         return None;
     }
-    let ip = extract(xml, "IPv4Address").filter(|s| !s.is_empty())?;
-    let mac = extract(xml, "MAC")
+    let ip = text_of(xml, "IPv4Address")?.parse().ok().filter(|ip| believable(*ip))?.to_string();
+    let mac = text_of(xml, "MAC")
         .map(|m| m.to_lowercase().replace('-', ":"))
         .filter(|m| !m.is_empty());
     let key = mac.clone().unwrap_or_else(|| ip.clone());
@@ -107,21 +84,21 @@ fn parse_probe_match(xml: &str) -> Option<(String, DeviceInfo)> {
     // Derde regel: firmware, generatie (v3.1 herken je aan Encrypt=true of SADPVersion
     // die met 3 begint) en of het apparaat nog geactiveerd moet worden. Precies wat een
     // monteur wil weten voordat hij de webinterface opent.
-    let is_v31 = extract(xml, "Encrypt").is_some_and(|e| e.eq_ignore_ascii_case("true"))
-        || extract(xml, "SADPVersion").is_some_and(|v| v.trim_start().starts_with('3'));
+    let is_v31 = text_of(xml, "Encrypt").is_some_and(|e| e.eq_ignore_ascii_case("true"))
+        || text_of(xml, "SADPVersion").is_some_and(|v| v.trim_start().starts_with('3'));
     let mut parts: Vec<String> = Vec::new();
-    if let Some(fw) = extract(xml, "SoftwareVersion").filter(|s| !s.is_empty()) {
+    if let Some(fw) = text_of(xml, "SoftwareVersion").filter(|s| !s.is_empty()) {
         // "V5.9.23build 240401" → "V5.9.23"
         parts.push(fw.split("build").next().unwrap_or(&fw).trim().to_string());
     }
     parts.push(if is_v31 { "SADP v3.1".into() } else { "SADP v3.0".into() });
-    if extract(xml, "Activated").is_some_and(|a| a.eq_ignore_ascii_case("false")) {
-        parts.push("not activated".into());
+    if text_of(xml, "Activated").is_some_and(|a| a.eq_ignore_ascii_case("false")) {
+        parts.push(say!("niet geactiveerd", "not activated"));
     }
     let detail = Some(parts.join(" · "));
 
     // SADP meldt de HTTP-poort zelf — daarmee bouwen we direct een klikbare link.
-    let web_url = extract(xml, "HttpPort")
+    let web_url = text_of(xml, "HttpPort")
         .and_then(|p| p.parse::<u16>().ok())
         .map(|port| {
             if port == 80 {
@@ -137,7 +114,7 @@ fn parse_probe_match(xml: &str) -> Option<(String, DeviceInfo)> {
             ip,
             brand: Some("Hikvision".to_string()),
             model: model_from(xml),
-            rank: rank::SADP,
+            rank: rank::ANSWERED,
             is_camera: true,
             detail,
             web_url,
@@ -149,13 +126,13 @@ fn parse_probe_match(xml: &str) -> Option<(String, DeviceInfo)> {
 /// anders leiden we het af uit het serienummer (model staat vooraan), met `DeviceType` als
 /// laatste redmiddel.
 fn model_from(xml: &str) -> Option<String> {
-    if let Some(d) = extract(xml, "DeviceDescription").filter(|s| !s.is_empty()) {
+    if let Some(d) = text_of(xml, "DeviceDescription").filter(|s| !s.is_empty()) {
         return Some(d);
     }
-    if let Some(sn) = extract(xml, "DeviceSN").filter(|s| !s.is_empty()) {
+    if let Some(sn) = text_of(xml, "DeviceSN").filter(|s| !s.is_empty()) {
         return Some(model_from_sn(&sn));
     }
-    extract(xml, "DeviceType").filter(|s| !s.is_empty())
+    text_of(xml, "DeviceType").filter(|s| !s.is_empty())
 }
 
 /// Hikvision-serienummers zijn "<MODEL><lange cijferreeks>". Knip bij de eerste reeks van
@@ -176,15 +153,6 @@ fn model_from_sn(sn: &str) -> String {
     sn.to_string()
 }
 
-/// Pak de tekst tussen `<tag>` en `</tag>`.
-fn extract(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = xml.find(&open)? + open.len();
-    let end = xml[start..].find(&close)? + start;
-    Some(xml[start..end].trim().to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,23 +160,23 @@ mod tests {
     const SAMPLE: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?><ProbeMatch>\
 <Types>inquiry</Types><DeviceType>1</DeviceType>\
 <DeviceDescription>DS-2CD2143G0-I</DeviceDescription>\
-<DeviceSN>DS-2CD2143G0-I20190101AAWR123456789</DeviceSN><MAC>50-E5-38-D9-1E-CB</MAC>\
+<DeviceSN>DS-2CD2143G0-I20190101AAWR123456789</DeviceSN><MAC>50-E5-38-00-00-04</MAC>\
 <IPv4Address>192.168.1.64</IPv4Address><HttpPort>80</HttpPort>\
 <Activated>false</Activated><SoftwareVersion>V5.5.160build 230101</SoftwareVersion></ProbeMatch>";
 
     const V31: &str = "<ProbeMatch><Types>inquiry</Types>\
 <DeviceSN>iDS-2CD7547G2/P-XZHSY20240101AAWR123456789</DeviceSN>\
-<IPv4Address>192.168.62.227</IPv4Address><HttpPort>8080</HttpPort>\
+<IPv4Address>192.168.1.227</IPv4Address><HttpPort>8080</HttpPort>\
 <Encrypt>true</Encrypt><SADPVersion>3.0,3.1.1</SADPVersion></ProbeMatch>";
 
     #[test]
     fn parses_model_ip_link_and_detail() {
-        let (key, dev) = parse_probe_match(SAMPLE).expect("moet parsen");
-        assert_eq!(key, "50:e5:38:d9:1e:cb");
+        let (key, dev) = crate::text::in_language("en", || parse_probe_match(SAMPLE, |_| true)).expect("moet parsen");
+        assert_eq!(key, "50:e5:38:00:00:04");
         assert_eq!(dev.ip, "192.168.1.64");
         assert_eq!(dev.brand.as_deref(), Some("Hikvision"));
         assert_eq!(dev.model.as_deref(), Some("DS-2CD2143G0-I"));
-        assert_eq!(dev.rank, rank::SADP);
+        assert_eq!(dev.rank, rank::ANSWERED);
         assert!(dev.is_camera);
         assert_eq!(dev.web_url.as_deref(), Some("http://192.168.1.64"));
         assert_eq!(dev.detail.as_deref(), Some("V5.5.160 · SADP v3.0 · not activated"));
@@ -216,10 +184,10 @@ mod tests {
 
     #[test]
     fn parses_v31_device_model_from_serial_and_falls_back_to_ip_key() {
-        let (key, dev) = parse_probe_match(V31).unwrap();
-        assert_eq!(key, "192.168.62.227");
+        let (key, dev) = parse_probe_match(V31, |_| true).unwrap();
+        assert_eq!(key, "192.168.1.227");
         assert_eq!(dev.model.as_deref(), Some("iDS-2CD7547G2/P-XZHSY"));
-        assert_eq!(dev.web_url.as_deref(), Some("http://192.168.62.227:8080"));
+        assert_eq!(dev.web_url.as_deref(), Some("http://192.168.1.227:8080"));
         assert_eq!(dev.detail.as_deref(), Some("SADP v3.1"));
     }
 
@@ -230,8 +198,25 @@ mod tests {
     }
 
     #[test]
+    fn address_must_be_an_ip_that_fits_the_sender_or_the_range() {
+        let odd = SAMPLE.replace("<IPv4Address>192.168.1.64<", "<IPv4Address>kwaad.example/x<");
+        assert!(odd != SAMPLE && parse_probe_match(&odd, |_| true).is_none());
+        assert!(parse_probe_match(SAMPLE, |_| false).is_none());
+    }
+
+    /// Wat een apparaat ook stuurt, het programma mag er nooit op stoppen.
+    #[test]
+    fn broken_answers_never_stop_the_program() {
+        for broken in crate::util::mangled(SAMPLE.as_bytes()) {
+            let xml = String::from_utf8_lossy(&broken);
+            let _ = parse_probe_match(&xml, |_| true);
+            let _ = model_from_sn(&xml);
+        }
+    }
+
+    #[test]
     fn ignores_own_probe_and_junk() {
-        assert!(parse_probe_match("<Probe><Types>inquiry</Types></Probe>").is_none());
-        assert!(parse_probe_match("<ProbeMatch><Types>inquiry</Types></ProbeMatch>").is_none());
+        assert!(parse_probe_match("<Probe><Types>inquiry</Types></Probe>", |_| true).is_none());
+        assert!(parse_probe_match("<ProbeMatch><Types>inquiry</Types></ProbeMatch>", |_| true).is_none());
     }
 }

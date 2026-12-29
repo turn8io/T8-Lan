@@ -2,7 +2,93 @@
 
 Nieuwste bovenaan. De datum is de publicatiedatum van de release op GitHub; de installer
 heet steeds `T8-Lan-v<major.minor>-setup.exe`. Bijwerken hoort bij elke release, in dezelfde
-commit (zie `CLAUDE.md`).
+commit.
+
+## 0.6.3 - 2026-12-29
+
+Versie 0.6.2 is overgeslagen; alles daaruit zit hierin.
+
+### Nieuw
+- De DHCP-server kijkt voor het starten vijf seconden of er al een andere DHCP-server is, zoals een router. Zo
+  ja, dan noemt T8-Lan het adres en vraagt een extra bevestiging; twee naast elkaar mag. Was er geen andere en
+  komt er tijdens het draaien een bij, dan gaat die van T8-Lan uit, gaat de netwerkkaart terug naar de vorige
+  instelling en komt er een pop-up.
+
+### Gewijzigd
+- **Nieuw icoon**: het gele T8-vlak met een netwerkboom, voor het programma, de installer en het
+  systeemvak. Elke maat is apart getekend, dus het blijft ook klein scherp.
+- De installer vraagt niet meer om een map. T8-Lan komt altijd in Program Files en start daar
+  automatisch. Stond het in een andere map, dan verhuist het bij het bijwerken mee; de instellingen
+  blijven.
+- Het gekleurde bolletje in het systeemvak (verbinding goed, wisselvallig of weg) is ruim 40%
+  kleiner en bedekt veel minder van het icoon.
+
+### Beveiliging
+- Een apparaat met een verkeerd gecodeerde naam in zijn ONVIF-antwoord kon T8-Lan tijdens een
+  netwerkscan laten stoppen. Dat is verholpen.
+- Strengere controle op wat apparaten tijdens een scan terugsturen: alleen echte adressen, geen
+  doorverwijzing naar een ander apparaat, en een grens op tijd en aantal.
+- De DHCP-server geeft een apparaat dat zelf een adres claimt dat eerst voor twee minuten, en een
+  apparaat kan alleen zijn eigen adres weigeren.
+- T8-Lan en de installer starten hulpprogramma's van Windows altijd uit de systeemmap. T8-Lan
+  staat voortaan altijd in Program Files, waar andere programma's het niet kunnen vervangen.
+- Wat T8-Lan na een harde stop moet terugzetten, staat op een plek waar alleen een beheerder kan
+  schrijven, en wordt eerst gecontroleerd.
+- Het venster heeft alleen de rechten die het gebruikt en opent alleen gewone webadressen.
+- De WiFi-hotspot start niet meer met het standaardwachtwoord uit de handleiding. Kies een eigen wachtwoord;
+  apparaten die nog met het oude verbonden, moet je daarna een keer opnieuw verbinden.
+- Andere programma's kunnen het venster van T8-Lan niet meer via instellingen van WebView2 (het onderdeel van
+  Microsoft dat het venster toont) andere onderdelen laten laden of laten meekijken.
+
+### Verbeterd
+- Stopt T8-Lan hard (stroomuitval, een crash, of de installer die het programma afsluit) terwijl de
+  DHCP-server of hotspot draait, dan zet de volgende start de netwerkkaart terug zoals hij was en
+  ruimt de hotspot en het delen van internet op.
+- Een netwerkscan houdt zijn uitslag als u tijdens de scan een ander tabblad opent.
+- Er loopt altijd maar een wissel tegelijk, dus een dubbele klik geeft geen half ingestelde kaart
+  meer. Draait de DHCP-server op een kaart, dan vraagt T8-Lan die eerst te stoppen.
+- Instellingen gaan niet meer verloren als er twee wijzigingen tegelijk zijn. Een beschadigd
+  instellingenbestand blijft bewaard als `settings.kapot.json`.
+- Een veld aanklikken en weer wegklikken verandert niets meer aan de netwerkkaart; Escape zet de oude
+  waarde terug.
+- Een fout masker, IP-adres of DNS-server wordt niet meer bewaard of ingesteld, en T8-Lan zegt wat er
+  niet klopt. Half getypte DNS-servers komen niet meer op de kaart terecht.
+- Lukt bewaren, instellen of pingen niet, dan staat de reden in beeld en springt de schakelaar terug.
+- Een sneltoets opnieuw vastleggen voert hem niet meer uit. Is de toets al in gebruik bij een ander
+  programma, dan meldt T8-Lan dat.
+- Na een wissel via het systeemvak of een sneltoets toont het venster de gekozen kaart, niet de eerste
+  die aan staat.
+- Zet je de pc uit of meld je je af terwijl de DHCP-server of hotspot draait, dan zet T8-Lan de netwerkkaart
+  meteen terug.
+- Ook bij het verwijderen van T8-Lan gaat de netwerkkaart terug naar de vorige instelling.
+- Teksten die in een van de zes talen niet pasten, staan nu heel in beeld: de knop om te annuleren bij de
+  DHCP-waarschuwing, lange DNS-adressen, de gateway en de naam van een netwerkkaart zonder verbinding.
+- Een netwerkkaart die er niet meer is, wordt als niet gevonden gemeld in plaats van met lege velden.
+- Een onmogelijk scanbereik (zoals 999.999.999.1) wordt niet meer bewaard.
+- Een tweede vraag in beeld wacht op het antwoord op de eerste.
+- De DHCP-tab noemt weer de netwerkkaart waarop de server draait.
+- Duidelijker teksten in het Nederlands en Engels: "Eerste adres" en "Aantal adressen" in plaats van
+  pool en scope, en waarschuwingen bij de scan die zeggen wat er aan de hand is.
+- Foutmeldingen zeggen in gewone taal wat er mis is en wat u kunt doen, in het Nederlands of Engels (de
+  taal van T8-Lan). Ook de Windows-melding na een sneltoets volgt die taal, en een lange melding blijft langer staan.
+- De scan vindt weer camera's die alleen op een rechtstreekse vraag antwoorden. In een netwerk met veel
+  lege adressen duurde die vraag te lang en werd het antwoord niet meer gelezen.
+- De omschrijving bij gevonden relaiskaarten en Hikvision-apparaten volgt de taal van T8-Lan.
+- Een Cisco- of Samsung-apparaat wordt bij de scan niet meer als Hikvision-camera getoond, en toegangscontrole
+  van Bosch niet meer als camera.
+- De scan kent veel meer MAC-adressen van Hikvision, Dahua, Uniview, Hanwha en Amcrest, zodat een camera
+  minder vaak "merk onbekend" krijgt.
+- Een 2N-intercom krijgt zijn type niet meer dubbel achter zijn naam, en houdt zijn merk ook als hij zijn type niet geeft.
+- Tien meldingen zijn herschreven, zodat er in gewone taal staat wat u kunt doen, zoals bij geen adres, een bezet adres of een verkeerd masker.
+- Lukt een sneltoets niet omdat er geen kaart of adres gekozen is, dan komt daar nu ook een Windows-melding van.
+
+### Onder de motorkap
+- De code van de scan, de DHCP-server en de hotspot is opgeruimd en in kleinere delen gesplitst; ze
+  werken hetzelfde.
+
+### Bekend punt
+- Internet delen via de hotspot werkt alleen als Hyper-V aan staat in Windows; Windows Home heeft dat niet. Zonder
+  Hyper-V gaat het niet aan en noemt de melding de verkeerde oorzaak. Dat was in 0.6.1 ook al zo.
 
 ## 0.6.1 - 2026-12-03
 
@@ -45,7 +131,7 @@ commit (zie `CLAUDE.md`).
   het label met een spatie erin.
 - Vijf Hikvision-MAC-reeksen toegevoegd: 08:CC:81, 0C:75:D2, 04:EE:CD, 88:DE:39, CC:13:F3.
 - Een pc of printer die WS-Discovery spreekt zonder ONVIF telt niet meer als camera.
-- **Ping** begint met het subnet van de netwerkkaart ("192.168.62.") in plaats van 1.1.1.1:
+- **Ping** begint met het subnet van de netwerkkaart ("192.168.1.") in plaats van 1.1.1.1:
   alleen het laatste getal intikken om te zien of een adres vrij is.
 - Ping toont vóór de start "Stel een IP-adres in en druk op Start" in plaats van
   "Wachten op data...".

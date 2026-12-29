@@ -1,16 +1,23 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import icoUrl from "../../logo/T8_backup.ico?url";
-import { ipc } from "../lib/ipc";
-import { flash } from "../store";
-import { t } from "../lib/i18n";
+import { ipc, type PreviousConfig } from "../lib/ipc";
+import { useStore, flash } from "../store";
+import { runSwitch } from "../lib/actions";
+import { t, type TKey } from "../lib/i18n";
 import Tooltip from "./Tooltip";
+
+/** Meld welke instelling er nu weer op de kaart staat. */
+function flashStep(key: TKey, now: PreviousConfig) {
+  const what = now.was_dhcp ? "DHCP" : now.ip ?? "-";
+  flash(t(key).replace("{what}", what).replace("{adapter}", now.adapter_name), "ok");
+}
 
 export default function Titlebar() {
   const win = getCurrentWindow();
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const busy = useStore((s) => s.switching);
 
   const refreshHistory = () => {
     ipc.hasUndo().then((p) => setCanUndo(p !== null)).catch(() => setCanUndo(false));
@@ -23,33 +30,15 @@ export default function Titlebar() {
     return () => clearInterval(id);
   }, []);
 
-  const onUndo = async () => {
-    setBusy(true);
-    try {
-      const prev = await ipc.undoLastSwitch();
-      const what = prev.was_dhcp ? "DHCP" : prev.ip ?? "vorige config";
-      flash(`Hersteld naar ${what} op ${prev.adapter_name}`, "ok");
-      refreshHistory();
-    } catch (e) {
-      flash(String(e), "err");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const onUndo = () =>
+    runSwitch(async () => {
+      flashStep("title.undone", await ipc.undoLastSwitch());
+    }).then(refreshHistory);
 
-  const onRedo = async () => {
-    setBusy(true);
-    try {
-      const cfg = await ipc.redoLastSwitch();
-      const what = cfg.was_dhcp ? "DHCP" : cfg.ip ?? "config";
-      flash(`Opnieuw: ${what} op ${cfg.adapter_name}`, "ok");
-      refreshHistory();
-    } catch (e) {
-      flash(String(e), "err");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const onRedo = () =>
+    runSwitch(async () => {
+      flashStep("title.redone", await ipc.redoLastSwitch());
+    }).then(refreshHistory);
 
   const startDrag = (e: MouseEvent) => {
     if (e.button !== 0) return;

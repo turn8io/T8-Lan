@@ -1,0 +1,13 @@
+/* ============================================================
+   DHCP-server tab
+   ============================================================ */
+
+.dhcp-card--running {
+  border-color: rgba(236, 194, 9, 0.45);
+  box-shadow: 0 0 10px rgba(236, 194, 9, 0.12);
+}
+/* Nog niet bevestigd (alleen OFFER): gedimd tot de client het adres accepteert. */
+.device-row--offered .device-ip,
+.device-row--offered .device-brand {
+  opacity: 0.55;
+}

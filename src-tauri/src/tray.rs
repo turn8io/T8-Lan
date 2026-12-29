@@ -1,12 +1,16 @@
 use crate::settings::{self, Settings};
-use crate::switching;
+use crate::{switching, text};
 use std::sync::Mutex;
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    utils::platform::WINDOWS_APP_ICON_RESOURCE_ID,
     AppHandle, Manager,
 };
+use windows::core::w;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SM_CXSMICON};
 
 pub const TRAY_ID: &str = "main";
 
@@ -21,17 +25,16 @@ pub enum LinkState {
     Offline,
 }
 
-/// Laatst gezette stip, zodat we het icoon alleen vervangen als de status wisselt
-/// (elke `set_icon` laat het tray-icoon even knipperen).
-static LAST_BADGE: Mutex<Option<LinkState>> = Mutex::new(None);
+/// Laatst gezette stip en maat, zodat we het icoon alleen vervangen als de status of de
+/// schaal van het scherm wisselt (elke `set_icon` laat het tray-icoon even knipperen).
+static LAST_BADGE: Mutex<Option<(LinkState, u32)>> = Mutex::new(None);
 
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let initial_settings = settings::load(app).unwrap_or_default();
     let menu = build_menu(app, &initial_settings)?;
 
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(app.default_window_icon().cloned().unwrap())
-        .icon_as_template(false)
+        .icon(tray_icon(tray_icon_size())?)
         .tooltip("T8-Lan")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -69,24 +72,38 @@ pub fn update_tooltip(app: &AppHandle, text: &str) {
     }
 }
 
+/// De maat in pixels waarop de taakbalk nu iconen toont: 16 bij 100%, 20 bij 125%, 24 bij 150%.
+fn tray_icon_size() -> u32 {
+    // SAFETY: gewone Win32-vragen zonder geheugen van ons; een ontbrekende taakbalk geeft een fout of 0.
+    let size = unsafe {
+        let dpi = FindWindowW(w!("Shell_TrayWnd"), None).map_or(0, |bar| GetDpiForWindow(bar));
+        GetSystemMetricsForDpi(SM_CXSMICON, if dpi == 0 { 96 } else { dpi })
+    };
+    u32::try_from(size).ok().filter(|s| *s > 0).unwrap_or(16)
+}
+
+/// Het programma-icoon in precies deze maat. Elke maat in icon.ico is apart getekend; een
+/// groter plaatje door Windows laten verkleinen maakt het wazig.
+fn tray_icon(size: u32) -> tauri::Result<Image<'static>> {
+    Image::from_icon_resource(WINDOWS_APP_ICON_RESOURCE_ID, size, size)
+}
+
 /// Teken een groene (online), oranje (wisselvallig) of rode (offline) stip rechtsonder op
 /// het tray-icoon. Zo is de verbindingskwaliteit altijd zichtbaar in de taakbalk, zonder
 /// te hoeven hoveren.
 pub fn set_link_badge(app: &AppHandle, state: LinkState) {
+    let size = tray_icon_size();
     if let Ok(mut last) = LAST_BADGE.lock() {
-        if *last == Some(state) {
+        if *last == Some((state, size)) {
             return;
         }
-        *last = Some(state);
+        *last = Some((state, size));
     }
-    let Some(base) = app.default_window_icon() else {
+    let Ok(base) = tray_icon(size) else {
         return;
     };
     let (w, h) = (base.width(), base.height());
     let mut rgba = base.rgba().to_vec();
-    if rgba.len() != (w as usize) * (h as usize) * 4 {
-        return;
-    }
     let color = match state {
         LinkState::Online => (74, 222, 128),
         LinkState::Unstable => (245, 158, 11),
@@ -98,36 +115,22 @@ pub fn set_link_badge(app: &AppHandle, state: LinkState) {
     }
 }
 
-/// Gevulde cirkel met donkere rand, rechtsonder, ~21% van de icoonmaat (≈3-4 px op een
-/// 16 px tray-icoon). Eenvoudige anti-aliasing op afstand tot de rand.
-fn draw_badge(rgba: &mut [u8], w: u32, h: u32, (r, g, b): (u8, u8, u8)) {
+/// Gevulde cirkel met donkere rand, rechtsonder in de hoek. Met rand 31% van de icoonmaat
+/// (keuze van 26-12-2026), op hele pixels en minstens 5: kleiner is de kleur niet te
+/// zien. Eenvoudige anti-aliasing op afstand tot de rand.
+fn draw_badge(rgba: &mut [u8], w: u32, h: u32, color: (u8, u8, u8)) {
     let size = w.min(h) as f32;
-    let radius = (size * 0.21).max(2.5);
-    let ring = radius + (size * 0.06).max(1.0);
-    let cx = w as f32 - ring - 0.5;
-    let cy = h as f32 - ring - 0.5;
+    let outer = (size * 0.31).round().max(5.0) / 2.0;
+    let inner = outer - (size * 0.04).max(1.0);
+    let (cx, cy) = (w as f32 - outer, h as f32 - outer);
     let coverage = |d: f32| (d + 0.5).clamp(0.0, 1.0);
 
     for y in 0..h {
         for x in 0..w {
-            let dx = x as f32 + 0.5 - cx;
-            let dy = y as f32 + 0.5 - cy;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist > ring + 0.5 {
-                continue;
-            }
-            let (col, alpha) = if dist <= radius + 0.5 {
-                ((r, g, b), coverage(radius - dist))
-            } else {
-                ((16u8, 16u8, 18u8), coverage(ring - dist))
-            };
-            // Rand en vulling overlappen: binnen de vulling de rand eerst meenemen.
-            let ring_alpha = if dist <= radius + 0.5 { coverage(ring - dist) } else { 0.0 };
+            let dist = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
             let i = ((y * w + x) * 4) as usize;
-            if ring_alpha > 0.0 {
-                blend(&mut rgba[i..i + 4], (16, 16, 18), ring_alpha);
-            }
-            blend(&mut rgba[i..i + 4], col, alpha);
+            blend(&mut rgba[i..i + 4], (16, 16, 18), coverage(outer - dist));
+            blend(&mut rgba[i..i + 4], color, coverage(inner - dist));
         }
     }
 }
@@ -171,27 +174,8 @@ fn menu_labels(lang: &str) -> [&'static str; 4] {
     }
 }
 
-/// Effectieve UI-taal: de instelling, of bij "auto" de Windows-weergavetaal van de
-/// gebruiker (zelfde bron als `navigator.language` in de webview).
-fn effective_lang(settings: &Settings) -> String {
-    if settings.language != "auto" && !settings.language.is_empty() {
-        return settings.language.clone();
-    }
-    // SAFETY: eenvoudige Win32-aanroep zonder argumenten.
-    let langid = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
-    match langid & 0x3FF {
-        0x13 => "nl",
-        0x07 => "de",
-        0x0C => "fr",
-        0x10 => "it",
-        0x0A => "es",
-        _ => "en",
-    }
-    .to_string()
-}
-
 fn build_menu(app: &AppHandle, settings: &Settings) -> tauri::Result<Menu<tauri::Wry>> {
-    let [l_dhcp, l_static, l_open, l_quit] = menu_labels(&effective_lang(settings));
+    let [l_dhcp, l_static, l_open, l_quit] = menu_labels(text::effective_lang(&settings.language));
     let dhcp_item = MenuItem::with_id(app, "dhcp", l_dhcp, true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let open_item = MenuItem::with_id(app, "open", l_open, true, None::<&str>)?;
@@ -236,7 +220,7 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                 let app = app.clone();
                 std::thread::spawn(move || switching::do_dhcp(&app, &name, "tray"));
             } else {
-                update_tooltip(app, "T8-Lan: no adapter selected");
+                update_tooltip(app, &format!("T8-Lan: {}", switching::no_card_chosen()));
             }
         }
         s if s.starts_with("recent::") => {
@@ -269,5 +253,26 @@ pub fn show_main(app: &AppHandle, click_at: Option<(f64, f64)>) {
         }
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::draw_badge;
+
+    /// Op 16 pixels: een stip van 5 bij 5 in de hoek, met een volle kern in de statuskleur,
+    /// en de rest van het icoon onaangeroerd.
+    #[test]
+    fn badge_stays_small_and_visible_on_16_pixels() {
+        let mut rgba = vec![0u8; 16 * 16 * 4];
+        draw_badge(&mut rgba, 16, 16, (74, 222, 128));
+        let pixel = |x: usize, y: usize| &rgba[(y * 16 + x) * 4..][..4];
+        assert_eq!(pixel(13, 13), [74, 222, 128, 255]);
+        for y in 0..16 {
+            for x in 0..16 {
+                let inside = x >= 11 && y >= 11;
+                assert_eq!(pixel(x, y)[3] > 0, inside, "pixel {x},{y}");
+            }
+        }
     }
 }

@@ -42,3 +42,6 @@ pnpm-debug.log*
 
 # Code-signing pakket (Azure Trusted Signing): lokaal, nooit in de publieke repo
 Signing/
+
+# Eigen takenlijst: alleen op schijf, nooit in de publieke repo
+/TAKEN.md

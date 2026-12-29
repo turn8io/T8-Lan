@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -113,8 +114,10 @@ impl Default for DhcpSettings {
 fn default_hotspot_ssid() -> String {
     "T8-Lan".to_string()
 }
+/// Staat in de openbare handleiding; de hotspot start er niet mee.
+pub const KNOWN_HOTSPOT_PASSWORD: &str = "T8online";
 fn default_hotspot_password() -> String {
-    "T8online".to_string()
+    KNOWN_HOTSPOT_PASSWORD.to_string()
 }
 
 fn default_dhcp_server_ip() -> String {
@@ -251,19 +254,27 @@ pub fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_config_dir()
-        .map_err(|e| format!("config dir niet beschikbaar: {e}"))?;
+        .map_err(crate::text::unexpected)?;
     Ok(dir.join(SETTINGS_FILE))
 }
 
 pub fn load(app: &AppHandle) -> Result<Settings, String> {
+    let settings = read(app)?;
+    crate::text::follow(&settings.language);
+    Ok(settings)
+}
+
+fn read(app: &AppHandle) -> Result<Settings, String> {
     let path = settings_path(app)?;
     if !path.exists() {
         return Ok(Settings::default());
     }
-    let raw = std::fs::read_to_string(&path).map_err(|e| format!("lezen settings: {e}"))?;
+    let raw = std::fs::read_to_string(&path).map_err(crate::text::unexpected)?;
     serde_json::from_str::<Settings>(&raw)
         .or_else(|e| {
-            eprintln!("settings.json corrupt, terug naar default: {e}");
+            // Bewaren, niet overschrijven: labels en regels zijn er vaak nog uit te halen.
+            eprintln!("settings.json kapot, terug naar de standaard: {e}");
+            let _ = std::fs::rename(&path, path.with_extension("kapot.json"));
             Ok(Settings::default())
         })
         .map(migrate)
@@ -280,15 +291,63 @@ fn migrate(mut s: Settings) -> Settings {
     s
 }
 
-pub fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
-    let path = settings_path(app)?;
+/// Lezen, wijzigen en schrijven als één stap. Het venster, het systeemvak en een lopende
+/// wissel schrijven allemaal; zonder slot overschrijft de een de wijziging van de ander.
+pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut settings = load(app)?;
+    change(&mut settings);
+    save(app, &settings)?;
+    Ok(settings)
+}
+
+/// Alleen de velden die het venster wijzigt. Het venster stuurt nooit zijn hele kopie terug:
+/// die kan ouder zijn dan wat een wissel of het systeemvak intussen heeft bewaard.
+pub type Changes = serde_json::Map<String, serde_json::Value>;
+
+/// Voer `changes` door in de bewaarde instellingen en geef het geheel terug.
+pub fn change(app: &AppHandle, changes: Changes) -> Result<Settings, String> {
+    let mut outcome = Ok(());
+    let settings = update(app, |s| match merged(s, changes) {
+        Ok(new) => *s = new,
+        Err(e) => outcome = Err(e),
+    })?;
+    outcome.map(|()| settings)
+}
+
+fn merged(current: &Settings, changes: Changes) -> Result<Settings, String> {
+    let mut all = serde_json::to_value(current).map_err(crate::text::unexpected)?;
+    for (key, value) in changes {
+        // De vensterplek houdt de kern zelf bij.
+        match all.get_mut(&key) {
+            Some(field) if key != "window" => *field = value,
+            _ => return Err(crate::text::unexpected(key)),
+        }
+    }
+    serde_json::from_value(all).map_err(crate::text::unexpected)
+}
+
+fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
+    write_json(&settings_path(app)?, settings)
+}
+
+fn not_saved(e: std::io::Error) -> String {
+    say!(
+        "T8-Lan kan zijn instellingen niet opslaan. Controleer of de schijf niet vol is. ({e})",
+        "T8-Lan cannot save its settings. Check that the disk is not full. ({e})"
+    )
+}
+
+/// Schrijf via een tijdelijk bestand, zodat een onderbreking nooit een half bestand achterlaat.
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("config dir aanmaken: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(not_saved)?;
     }
     let tmp = path.with_extension("json.tmp");
-    let raw = serde_json::to_string_pretty(settings).map_err(|e| format!("serialize: {e}"))?;
-    std::fs::write(&tmp, raw).map_err(|e| format!("schrijven tmp: {e}"))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("rename tmp: {e}"))?;
+    let raw = serde_json::to_string_pretty(value).map_err(crate::text::unexpected)?;
+    std::fs::write(&tmp, raw).map_err(not_saved)?;
+    std::fs::rename(&tmp, path).map_err(not_saved)?;
     Ok(())
 }
 
@@ -305,5 +364,28 @@ mod tests {
         let mut s = Settings::default();
         s.dhcp.hotspot_password = "eigen-keuze".into();
         assert_eq!(migrate(s).dhcp.hotspot_password, "eigen-keuze");
+    }
+
+    fn changes(raw: &str) -> Changes {
+        serde_json::from_str(raw).unwrap()
+    }
+
+    #[test]
+    fn a_change_leaves_every_other_setting_alone() {
+        let mut s = Settings::default();
+        s.update_snooze_remaining = 7;
+        s.subnet = "255.255.0.0".into();
+        let new = merged(&s, changes(r#"{"autostart": false}"#)).unwrap();
+        assert!(!new.autostart);
+        assert_eq!(new.update_snooze_remaining, 7);
+        assert_eq!(new.subnet, "255.255.0.0");
+    }
+
+    #[test]
+    fn unknown_or_wrong_changes_are_refused() {
+        let s = Settings::default();
+        for raw in [r#"{"bestaat_niet": 1}"#, r#"{"window": null}"#, r#"{"autostart": "ja"}"#] {
+            assert!(merged(&s, changes(raw)).is_err(), "{raw}");
+        }
     }
 }

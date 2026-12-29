@@ -9,17 +9,28 @@
 ; gebruiker de app na installatie niet meteen opent. De app herregistreert de taak
 ; bovendien bij elke start, zolang autostart in de instellingen aan staat.
 
+; Systeemprogramma's altijd met het volle pad: op naam zoekt Windows eerst in de map van de
+; installer (vaak Downloads), en die draait als beheerder.
+
 !macro NSIS_HOOK_PREINSTALL
   ; Een draaiende instance stoppen, anders kan de exe niet overschreven worden. Dekt ook
   ; de oude binary-naam (t8-lan.exe, t/m v0.2.0): taskkill matcht hoofdletterongevoelig.
-  nsExec::ExecToLog 'taskkill.exe /IM "T8-Lan.exe" /F'
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM "T8-Lan.exe" /F'
   Pop $0
-  nsExec::ExecToLog 'taskkill.exe /IM "t8-lan.exe" /F'
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM "t8-lan.exe" /F'
   Pop $0
   ; Oude taak (van de vorige installer, met de slechte schtasks-standaardinstellingen)
   ; opruimen; de app maakt zo meteen een nieuwe met de juiste definitie.
-  nsExec::ExecToLog 'schtasks.exe /Delete /TN "T8-Lan" /F'
+  nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /Delete /TN "T8-Lan" /F'
   Pop $0
+  ; Stond T8-Lan in een zelfgekozen map (kon t/m v0.6.1), dan verhuist het naar Program Files.
+  ; Alleen onze eigen twee bestanden weg, en de map alleen als die daarna leeg is.
+  ${If} $PreviousInstallDir != ""
+  ${AndIf} $PreviousInstallDir != $INSTDIR
+    Delete "$PreviousInstallDir\T8-Lan.exe"
+    Delete "$PreviousInstallDir\uninstall.exe"
+    RMDir "$PreviousInstallDir"
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -43,9 +54,9 @@
   ; krijgt de monteur nooit de Windows Firewall-prompt te zien. Eerst opruimen om dubbele
   ; regels te vermijden.
   DetailPrint "T8-Lan: firewallregel aanmaken..."
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="T8-Lan"'
+  nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="T8-Lan"'
   Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="T8-Lan" dir=in action=allow program="$INSTDIR\T8-Lan.exe" enable=yes profile=any'
+  nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="T8-Lan" dir=in action=allow program="$INSTDIR\T8-Lan.exe" enable=yes profile=any'
   Pop $0
 
   ; We willen nooit een bureaublad-snelkoppeling - verwijder hem als die is gemaakt.
@@ -54,16 +65,20 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   DetailPrint "T8-Lan: autostart-taak verwijderen..."
-  nsExec::ExecToLog 'schtasks.exe /End /TN "T8-Lan"'
+  nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /End /TN "T8-Lan"'
   Pop $0
-  nsExec::ExecToLog 'schtasks.exe /Delete /TN "T8-Lan" /F'
+  nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /Delete /TN "T8-Lan" /F'
   Pop $0
   ; Firewallregel opruimen.
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="T8-Lan"'
+  nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="T8-Lan"'
   Pop $0
   ; Stop lopende instance zodat de uninstaller bestanden kan verwijderen (ook oude naam).
-  nsExec::ExecToLog 'taskkill.exe /IM "T8-Lan.exe" /F'
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM "T8-Lan.exe" /F'
   Pop $0
-  nsExec::ExecToLog 'taskkill.exe /IM "t8-lan.exe" /F'
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM "t8-lan.exe" /F'
+  Pop $0
+  ; Draaide de DHCP-server of hotspot nog, dan staat de netwerkkaart nu nog op dat adres.
+  ; Hooguit een minuut, zodat het verwijderen nooit blijft hangen.
+  nsExec::ExecToLog /TIMEOUT=60000 '"$INSTDIR\T8-Lan.exe" --restore'
   Pop $0
 !macroend

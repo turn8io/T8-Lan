@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { isValidIpv4 } from "./ip";
 
 export type AdapterKind = "ethernet" | "wifi" | "other";
 export type StatusState =
@@ -44,7 +45,7 @@ export const DNS_PRESET_SERVERS: Record<Exclude<DnsPreset, "custom">, [string, s
 };
 
 /** Techniek waarmee de hotspot uiteindelijk is opgezet; de app kiest die zelf per kaart. */
-export type HotspotMethod = "wifi-direct" | "hosted-network";
+type HotspotMethod = "wifi-direct" | "hosted-network";
 
 /** Fysieke WiFi-kaart waar de hotspot op kan (backend `hotspot::cards`). */
 export type HotspotCard = { friendly_name: string; description: string; hosted_capable: boolean };
@@ -174,6 +175,8 @@ export type DhcpStatus = {
   error: string | null;
   /** Gevuld als de server op een eigen WiFi-hotspot draait. */
   hotspot: HotspotInfo | null;
+  /** De andere DHCP-server waardoor de onze niet startte of vanzelf stopte. */
+  rival: string | null;
 };
 
 export const ipc = {
@@ -193,11 +196,15 @@ export const ipc = {
   scanDevices: (adapter_ip: string, subnet_mask: string | null, target: string | null) =>
     invoke<void>("scan_devices", { adapterIp: adapter_ip, subnetMask: subnet_mask, target }),
   listWifiNetworks: () => invoke<string[]>("list_wifi_networks"),
-  updateHotkeys: (settings: Settings) =>
-    invoke<void>("update_hotkeys", { settings }),
+  /** Bewaart de wijziging en zet de sneltoetsen opnieuw; geeft de toetsen die niet lukten. */
+  updateHotkeys: (changes: Partial<Settings>) =>
+    invoke<string[]>("update_hotkeys", { changes }),
+  /** Sneltoetsen even uit terwijl er een nieuwe wordt vastgelegd. */
+  pauseHotkeys: (paused: boolean) => invoke<void>("pause_hotkeys", { paused }),
   loadSettings: () => invoke<Settings>("load_settings"),
-  saveSettings: (settings: Settings) =>
-    invoke<void>("save_settings", { settings }),
+  /** Alleen via `lib/settings.ts`: stuurt de gewijzigde velden, geeft het geheel terug. */
+  saveSettings: (changes: Partial<Settings>) =>
+    invoke<Settings>("save_settings", { changes }),
   hasUndo: () => invoke<PreviousConfig | null>("has_undo"),
   hasRedo: () => invoke<PreviousConfig | null>("has_redo"),
   undoLastSwitch: () => invoke<PreviousConfig>("undo_last_switch"),
@@ -211,8 +218,9 @@ export const ipc = {
   saveWindowPosition: () => invoke<void>("save_window_position"),
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
   autostartRegistered: () => invoke<boolean>("autostart_registered"),
-  dhcpStart: (adapter_name: string, config: DhcpConfig) =>
-    invoke<DhcpStatus>("dhcp_start", { adapterName: adapter_name, config }),
+  /** `besideRival`: de gebruiker wil naast een andere DHCP-server draaien. */
+  dhcpStart: (adapter_name: string, config: DhcpConfig, besideRival = false) =>
+    invoke<DhcpStatus>("dhcp_start", { adapterName: adapter_name, config, besideRival }),
   dhcpStop: () => invoke<DhcpStatus>("dhcp_stop"),
   dhcpStatus: () => invoke<DhcpStatus>("dhcp_status"),
   hotspotStart: (
@@ -240,6 +248,9 @@ export type PreviousConfig = {
   gateway: string | null;
 };
 
+/** De eigen DHCP-server stopte omdat er een andere bij kwam. */
+export type DhcpRivalEvent = { ip: string; adapter: string };
+
 export type SwitchResultEvent = {
   ok: boolean;
   msg: string;
@@ -257,13 +268,4 @@ export function dnsServers(settings: Settings): [string, string] {
 export function dnsPrimary(settings: Settings): string | null {
   const [primary] = dnsServers(settings);
   return primary && isValidIpv4(primary) ? primary : null;
-}
-
-export function isValidIpv4(s: string): boolean {
-  const parts = s.split(".");
-  if (parts.length !== 4) return false;
-  return parts.every((p) => {
-    const n = Number(p);
-    return Number.isInteger(n) && n >= 0 && n <= 255 && String(n) === p;
-  });
 }

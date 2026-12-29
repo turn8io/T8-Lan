@@ -1,4 +1,5 @@
-use super::{AdapterInfo, AdapterKind};
+use super::{ip, AdapterInfo, AdapterKind};
+use crate::util::mac_text;
 use std::net::Ipv4Addr;
 
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
@@ -14,6 +15,29 @@ const IF_TYPE_IEEE80211: u32 = 71;
 const IF_OPER_STATUS_UP: i32 = 1;
 
 pub fn list_adapters() -> Result<Vec<AdapterInfo>, String> {
+    let buf = read_table()?;
+    let mut adapters = Vec::new();
+    let mut current = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !current.is_null() {
+        // SAFETY: Windows vulde `buf` met een lijst die op een lege verwijzing eindigt.
+        let adapter = unsafe { &*current };
+        adapters.extend(describe(adapter));
+        current = adapter.Next;
+    }
+
+    adapters.sort_by(|a, b| {
+        match (a.is_up, b.is_up) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.friendly_name.cmp(&b.friendly_name),
+        }
+    });
+
+    Ok(adapters)
+}
+
+/// De lijst van Windows, in een buffer die groot genoeg is.
+fn read_table() -> Result<Vec<u8>, String> {
     let mut size: u32 = 15_000;
     let mut buf: Vec<u8> = vec![0u8; size as usize];
 
@@ -36,79 +60,43 @@ pub fn list_adapters() -> Result<Vec<AdapterInfo>, String> {
             continue;
         }
         if res != NO_ERROR.0 {
-            return Err(format!("GetAdaptersAddresses faalt: WIN32 {res}"));
+            return Err(say!(
+                "De netwerkkaarten van deze pc lezen lukte niet. Start T8-Lan opnieuw. (code {res})",
+                "Could not read the network cards of this PC. Restart T8-Lan. (code {res})"
+            ));
         }
-        break;
+        return Ok(buf);
     }
+}
 
-    let mut adapters = Vec::new();
-    let mut current = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
-
-    while !current.is_null() {
-        let adapter = unsafe { &*current };
-
-        let kind = match adapter.IfType {
-            IF_TYPE_ETHERNET_CSMACD => AdapterKind::Ethernet,
-            IF_TYPE_IEEE80211 => AdapterKind::WiFi,
-            _ => AdapterKind::Other,
-        };
-
-        if matches!(kind, AdapterKind::Other) {
-            current = adapter.Next;
-            continue;
-        }
-
-        let friendly_name = unsafe { adapter.FriendlyName.to_string() }.unwrap_or_default();
-        let description = unsafe { adapter.Description.to_string() }.unwrap_or_default();
-
-        if friendly_name.is_empty() {
-            current = adapter.Next;
-            continue;
-        }
-
-        let luid: u64 = unsafe { adapter.Luid.Value };
-        let mac_len = (adapter.PhysicalAddressLength as usize).min(adapter.PhysicalAddress.len());
-        let mac = adapter.PhysicalAddress[..mac_len]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>()
-            .join(":");
-        let is_up = adapter.OperStatus.0 == IF_OPER_STATUS_UP;
-
+/// Een bekabelde of WiFi-kaart met zijn huidige stand; `None` voor al het andere.
+fn describe(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Option<AdapterInfo> {
+    let kind = match adapter.IfType {
+        IF_TYPE_ETHERNET_CSMACD => AdapterKind::Ethernet,
+        IF_TYPE_IEEE80211 => AdapterKind::WiFi,
+        _ => return None,
+    };
+    let friendly_name = unsafe { adapter.FriendlyName.to_string() }.unwrap_or_default();
+    if friendly_name.is_empty() {
+        return None;
+    }
+    let mac_len = (adapter.PhysicalAddressLength as usize).min(adapter.PhysicalAddress.len());
+    let (current_ip, current_subnet) = read_first_unicast_ipv4(adapter);
+    Some(AdapterInfo {
+        friendly_name,
+        description: unsafe { adapter.Description.to_string() }.unwrap_or_default(),
+        luid: unsafe { adapter.Luid.Value },
+        mac: mac_text(&adapter.PhysicalAddress[..mac_len]).to_lowercase(),
+        kind,
+        is_up: adapter.OperStatus.0 == IF_OPER_STATUS_UP,
         // De DHCP-vlag van de adapter, niet `Dhcpv4Server`: dat veld is pas gevuld na een
         // lease. Zonder server (169.254-noodadres) staat DHCP wel aan, maar is het leeg.
-        let is_dhcp = unsafe { adapter.Anonymous2.Flags } & IP_ADAPTER_DHCP_ENABLED != 0;
-
-        let (current_ip, current_subnet) = read_first_unicast_ipv4(adapter);
-        let current_gateway = read_first_gateway_ipv4(adapter);
-        let dns_servers = read_dns_servers_ipv4(adapter);
-
-        adapters.push(AdapterInfo {
-            friendly_name,
-            description,
-            luid,
-            mac,
-            kind,
-            is_up,
-            is_dhcp,
-            current_ip,
-            current_subnet,
-            current_gateway,
-            dns_servers,
-        });
-
-        current = adapter.Next;
-    }
-
-    adapters.sort_by(|a, b| {
-        match (a.is_up, b.is_up) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a.friendly_name.cmp(&b.friendly_name),
-        }
-    });
-
-    Ok(adapters)
+        is_dhcp: unsafe { adapter.Anonymous2.Flags } & IP_ADAPTER_DHCP_ENABLED != 0,
+        current_ip,
+        current_subnet,
+        current_gateway: read_first_gateway_ipv4(adapter),
+        dns_servers: read_dns_servers_ipv4(adapter),
+    })
 }
 
 fn read_first_unicast_ipv4(
@@ -119,7 +107,7 @@ fn read_first_unicast_ipv4(
         let entry = unsafe { &*node };
         if let Some(ipv4) = sockaddr_to_ipv4(entry.Address.lpSockaddr) {
             let prefix = entry.OnLinkPrefixLength;
-            return (Some(ipv4.to_string()), Some(prefix_to_mask(prefix).to_string()));
+            return (Some(ipv4.to_string()), Some(ip::mask_of(u32::from(prefix)).to_string()));
         }
         node = entry.Next;
     }
@@ -166,14 +154,6 @@ fn sockaddr_to_ipv4(
         std::ptr::read_unaligned(&sin.sin_addr as *const _ as *const [u8; 4])
     };
     Some(Ipv4Addr::from(bytes))
-}
-
-fn prefix_to_mask(prefix: u8) -> Ipv4Addr {
-    if prefix == 0 {
-        return Ipv4Addr::new(0, 0, 0, 0);
-    }
-    let mask: u32 = (!0u32).checked_shl(32 - prefix as u32).unwrap_or(0);
-    Ipv4Addr::from(mask)
 }
 
 #[cfg(test)]

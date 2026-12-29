@@ -6,24 +6,21 @@ fn main() {
     // (requireAdministrator in build.rs), so by the time we get here the
     // process is always elevated.
 
-    // Installer-/beheerhooks: registreer of verwijder de autostart-taak en stop meteen,
-    // zonder GUI. De installer roept `--register-autostart` aan na het kopiëren.
-    let mut args = std::env::args().skip(1);
-    if let Some(flag) = args.next() {
-        let result = match flag.as_str() {
-            "--register-autostart" => Some(t8_lan_lib::autostart::apply(true)),
-            "--unregister-autostart" => Some(t8_lan_lib::autostart::apply(false)),
-            _ => None,
-        };
-        if let Some(result) = result {
-            match result {
-                Ok(()) => std::process::exit(0),
-                Err(e) => {
-                    eprintln!("{e}");
-                    std::process::exit(1);
-                }
-            }
+    // De installer roept dit aan na het kopiëren: registreer de autostart-taak en stop meteen,
+    // zonder venster.
+    if std::env::args().nth(1).as_deref() == Some("--register-autostart") {
+        if let Err(e) = t8_lan_lib::autostart::apply(true) {
+            eprintln!("{e}");
+            std::process::exit(1);
         }
+        return;
+    }
+
+    // Het verwijderprogramma roept dit aan nadat het T8-Lan stopte: draaide de DHCP-server of
+    // hotspot nog, dan gaat de netwerkkaart terug naar de vorige instelling.
+    if std::env::args().nth(1).as_deref() == Some("--restore") {
+        t8_lan_lib::recovery::clean_up();
+        return;
     }
 
     // Nooit twee instanties: een tweede start laat de eerste zijn venster tonen en stopt.

@@ -1,0 +1,88 @@
+/* ============================================================
+   About tab
+   ============================================================ */
+
+.about {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+  padding-top: 6px;
+  min-height: 100%;
+}
+
+.about__logo-btn {
+  display: inline-flex;
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease), filter var(--dur-fast) var(--ease);
+}
+.about__logo-btn:hover {
+  transform: scale(1.03);
+}
+
+.about__logo {
+  width: 130px;
+  height: auto;
+  filter: drop-shadow(0 0 14px rgba(236, 194, 9, 0.3));
+}
+.about__logo-btn:hover .about__logo {
+  filter: drop-shadow(0 0 18px rgba(236, 194, 9, 0.55));
+}
+
+.about__slogan {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--t8-yellow);
+  margin: 0 0 4px;
+}
+
+.about__divider {
+  width: 55%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--border-strong), transparent);
+  margin: 4px 0;
+}
+
+.about__line {
+  margin: 0;
+  font-size: 11px;
+}
+
+.about__muted {
+  color: var(--fg-muted);
+}
+
+.about__links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 5px;
+}
+
+/* Online toolbox — vastgezet onderaan de Over-tab */
+.about__toolbox {
+  margin-top: auto;
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+.about__toolbox .about__muted {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.link {
+  color: var(--t8-yellow);
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  transition: background var(--dur-fast) var(--ease);
+}
+.link:hover {
+  background: rgba(236, 194, 9, 0.1);
+  text-decoration: underline;
+}

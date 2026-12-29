@@ -1,9 +1,10 @@
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
+import { ipc } from "../lib/ipc";
 import { t } from "../lib/i18n";
 
 /** Pretty-print a global-hotkey string ("Control+Alt+KeyD") to "Ctrl + Alt + D". */
-export function prettyHotkey(combo: string): string {
-  if (!combo) return "—";
+function prettyHotkey(combo: string): string {
+  if (!combo) return "-";
   return combo
     .split("+")
     .map((part) => {
@@ -26,6 +27,14 @@ type Props = {
 
 export default function HotkeyInput({ value, onChange }: Props) {
   const [capturing, setCapturing] = useState(false);
+
+  // Zolang er een toets wordt vastgelegd staan de sneltoetsen uit; anders voert de oude toets
+  // de wissel uit in plaats van hier binnen te komen.
+  useEffect(() => {
+    if (!capturing) return;
+    ipc.pauseHotkeys(true).catch(() => {});
+    return () => void ipc.pauseHotkeys(false).catch(() => {});
+  }, [capturing]);
 
   const onKeyDown = (e: KeyboardEvent) => {
     e.preventDefault();

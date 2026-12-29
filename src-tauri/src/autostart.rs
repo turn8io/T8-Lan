@@ -15,12 +15,17 @@
 //! installer roept `T8-Lan.exe --register-autostart` aan zodat de taak ook bestaat als de
 //! gebruiker de app na installatie niet direct opent.
 
-use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
-use std::process::Command;
+use crate::network::netsh;
+use std::path::{Path, PathBuf};
+use windows::core::GUID;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{
+    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+};
 
 const TASK_NAME: &str = "T8-Lan";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Tijdelijk bestand naast de exe, zie `register`.
+const XML_FILE: &str = "autostart-taak.xml";
 
 /// Zet autostart aan of uit. Idempotent.
 pub fn apply(enabled: bool) -> Result<(), String> {
@@ -37,9 +42,21 @@ pub fn is_registered() -> bool {
 }
 
 fn register() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("pad van exe onbekend: {e}"))?;
+    let exe = std::env::current_exe().map_err(crate::text::unexpected)?;
+    // De taak start de exe als beheerder. Buiten Program Files kan elk gewoon programma de exe
+    // vervangen, en zou het zo zelf beheerder worden.
+    let protected = [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86];
+    if !protected.iter().filter_map(known_folder).any(|dir| is_inside(&exe, &dir)) {
+        // Ook een taak van een oudere versie mag dan niet blijven staan.
+        let _ = unregister();
+        return Err(say!(
+            "Starten met Windows kan alleen als T8-Lan in Program Files staat. Installeer T8-Lan met het installatieprogramma.",
+            "Starting with Windows only works if T8-Lan is in Program Files. Install T8-Lan with the installer."
+        ));
+    }
     let xml = task_xml(&exe, &current_user());
-    let path = std::env::temp_dir().join("t8-lan-autostart.xml");
+    // Om dezelfde reden naast de exe en niet in %TEMP%: daar kan een ander de inhoud wisselen.
+    let path = exe.with_file_name(XML_FILE);
     write_utf16(&path, &xml)?;
     let result = schtasks(&[
         "/Create",
@@ -51,6 +68,22 @@ fn register() -> Result<(), String> {
     ]);
     let _ = std::fs::remove_file(&path);
     result
+}
+
+fn known_folder(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: Windows geeft een tekst met nul aan het eind, die we na het kopiëren vrijgeven.
+    unsafe {
+        let text = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = text.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(text.as_ptr() as *const _));
+        path
+    }
+}
+
+/// Windows kijkt niet naar hoofdletters, `Path::starts_with` wel.
+fn is_inside(exe: &Path, dir: &Path) -> bool {
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    lower(exe).starts_with(lower(dir))
 }
 
 fn unregister() -> Result<(), String> {
@@ -106,7 +139,7 @@ fn task_xml(exe: &PathBuf, user: &str) -> String {
       <StopOnIdleEnd>false</StopOnIdleEnd>
       <RestartOnIdle>false</RestartOnIdle>
     </IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <AllowStartOnDemand>false</AllowStartOnDemand>
     <Enabled>true</Enabled>
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
@@ -141,25 +174,16 @@ fn write_utf16(path: &std::path::Path, text: &str) -> Result<(), String> {
     for unit in text.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
-    std::fs::write(path, bytes).map_err(|e| format!("taak-xml schrijven: {e}"))
+    std::fs::write(path, bytes).map_err(|e| say!(
+        "Starten met Windows instellen lukte niet. Probeer het opnieuw. ({e})",
+        "Could not set up starting with Windows. Try again. ({e})"
+    ))
 }
 
 fn schtasks(args: &[&str]) -> Result<(), String> {
-    let output = Command::new("schtasks.exe")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args(args)
-        .output()
-        .map_err(|e| format!("schtasks starten mislukt: {e}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let msg = if stderr.is_empty() { stdout } else { stderr };
-    Err(format!(
-        "schtasks exit {:?}: {}",
-        output.status.code(),
-        if msg.is_empty() { "geen output".into() } else { msg }
+    netsh::output("schtasks.exe", args).map(|_| ()).map_err(|e| say!(
+        "Starten met Windows instellen lukte niet. Probeer het opnieuw. ({e})",
+        "Could not set up starting with Windows. Try again. ({e})"
     ))
 }
 
@@ -175,7 +199,18 @@ mod tests {
         assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
         assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
         assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        // Anders start elk gewoon programma T8-Lan als beheerder, zonder vraag.
+        assert!(xml.contains("<AllowStartOnDemand>false</AllowStartOnDemand>"));
         assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+    }
+
+    #[test]
+    fn only_program_files_counts_as_inside() {
+        let dir = known_folder(&FOLDERID_ProgramFiles).expect("Program Files");
+        let exe = PathBuf::from(dir.join(r"T8-Lan\T8-Lan.exe").to_string_lossy().to_uppercase());
+        assert!(is_inside(&exe, &dir));
+        assert!(!is_inside(Path::new(r"D:\Tools\T8-Lan.exe"), &dir));
+        assert!(!is_inside(Path::new(r"C:\Program Files Kwaad\T8-Lan.exe"), Path::new(r"C:\Program Files")));
     }
 
     #[test]

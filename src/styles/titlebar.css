@@ -1,0 +1,120 @@
+/* ============================================================
+   Titlebar (compact, 30px)
+   ============================================================ */
+
+.titlebar {
+  height: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 0 8px;
+  background: #0a0a0c;
+  position: relative;
+  z-index: 2;
+}
+
+/* De dim gele headerlijn (vaste "rail"). */
+.titlebar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: rgba(236, 194, 9, 0.28);
+  pointer-events: none;
+}
+
+/* Knight Rider: een gele lichtveeg die door het midden van die lijn heen en weer scant. */
+.titlebar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 1px;
+  width: 9.5%;
+  border-radius: 1px;
+  background: linear-gradient(90deg, transparent, var(--t8-yellow) 50%, transparent);
+  filter: drop-shadow(0 0 2px var(--t8-yellow));
+  animation: kitt-scan 3.4s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+
+@keyframes kitt-scan {
+  from {
+    transform: translateX(0%);
+  }
+  to {
+    transform: translateX(953%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .titlebar::after {
+    animation: none;
+    left: 45%;
+  }
+  .shell {
+    animation: none;
+  }
+}
+
+.titlebar__brand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  flex: 1;
+}
+
+.titlebar__logo {
+  height: 15px;
+  width: auto;
+  filter: drop-shadow(0 0 3px rgba(236, 194, 9, 0.4));
+}
+
+.titlebar__title {
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.titlebar__actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.titlebar__btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-muted);
+  border-radius: 4px;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.titlebar__btn svg {
+  display: block;
+}
+
+.titlebar__btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--fg);
+}
+.titlebar__btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.titlebar__btn--close:hover:not(:disabled) {
+  background: var(--err);
+  color: white;
+}

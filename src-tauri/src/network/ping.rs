@@ -35,7 +35,7 @@ fn get_or_init_handle() -> Result<HANDLE, String> {
         return Ok(HANDLE(h as *mut _));
     }
     let new_handle = unsafe { IcmpCreateFile() }
-        .map_err(|e| format!("IcmpCreateFile mislukt: {e}"))?;
+        .map_err(crate::text::unexpected)?;
     let _ = ICMP_HANDLE.set(new_handle.0 as usize);
     Ok(new_handle)
 }
@@ -45,7 +45,7 @@ pub fn ping_once(target: &str, timeout_ms: u32) -> PingResult {
 
     let ip: Ipv4Addr = match target.parse() {
         Ok(ip) => ip,
-        Err(e) => return PingResult::err(target, timestamp_ms, format!("ongeldig IP '{target}': {e}")),
+        Err(_) => return PingResult::err(target, timestamp_ms, super::ip::bad_ip(target)),
     };
 
     let handle = match get_or_init_handle() {
@@ -77,7 +77,12 @@ pub fn ping_once(target: &str, timeout_ms: u32) -> PingResult {
     let reply: &ICMP_ECHO_REPLY = unsafe { &*(reply_buf.as_ptr() as *const ICMP_ECHO_REPLY) };
 
     if reply.Status != 0 {
-        return PingResult::err(target, timestamp_ms, format!("ICMP status {}", reply.Status));
+        let code = reply.Status;
+        let msg = say!(
+            "Dit adres is niet bereikbaar. Controleer het adres, de kabel en de gateway. (code {code})",
+            "This address cannot be reached. Check the address, the cable and the gateway. (code {code})"
+        );
+        return PingResult::err(target, timestamp_ms, msg);
     }
 
     PingResult {

@@ -2,46 +2,24 @@ import { useState } from "react";
 import { useStore, flash } from "../store";
 import { ipc } from "../lib/ipc";
 import { t, LANGUAGES, type LangSetting } from "../lib/i18n";
+import { changeHotkeys, changeSettings, reloadSettings } from "../lib/settings";
+import Loading from "../components/Loading";
 import Toggle from "../components/Toggle";
 import HotkeyInput from "../components/HotkeyInput";
 import Select from "../components/Select";
 
 export default function AutomationTab() {
   const settings = useStore((s) => s.settings);
-  const setSettings = useStore((s) => s.setSettings);
   const [autostartBusy, setAutostartBusy] = useState(false);
 
-  if (!settings) return <p className="hint">{t("common.loading")}</p>;
+  if (!settings) return <Loading />;
 
-  // Hotkeys: persist + re-register in backend.
-  const applyHotkeys = async (next: typeof settings) => {
-    setSettings(next);
-    await ipc.updateHotkeys(next).catch((e) => flash(String(e), "err"));
-  };
-
-  const toggleHotkeys = async () => {
-    await applyHotkeys({ ...settings, global_hotkey_enabled: !settings.global_hotkey_enabled });
-  };
-
-  // Autostart: de backend bewaart de instelling en beheert de Taakplanner-taak.
+  // Autostart: de backend beheert de Taakplanner-taak en bewaart de instelling als dat lukt.
   const toggleAutostart = async () => {
-    const enabled = !settings.autostart;
     setAutostartBusy(true);
-    setSettings({ ...settings, autostart: enabled });
-    try {
-      await ipc.setAutostart(enabled);
-    } catch (e) {
-      flash(String(e), "err");
-    } finally {
-      setAutostartBusy(false);
-    }
-  };
-
-  // Taal: opslaan; App herleidt de effectieve taal uit settings en remount de shell.
-  const setLanguageSetting = async (code: string) => {
-    const next = { ...settings, language: code as LangSetting };
-    setSettings(next);
-    await ipc.saveSettings(next).catch((e) => flash(String(e), "err"));
+    await ipc.setAutostart(!settings.autostart).catch((e) => flash(String(e), "err"));
+    await reloadSettings();
+    setAutostartBusy(false);
   };
 
   return (
@@ -53,7 +31,8 @@ export default function AutomationTab() {
             className="lang-select"
             value={settings.language ?? "auto"}
             options={LANGUAGES.map((l) => ({ value: l.code, label: l.label }))}
-            onChange={setLanguageSetting}
+            // App herleidt de effectieve taal uit de instellingen en bouwt het venster opnieuw op.
+            onChange={(code) => changeSettings(() => ({ language: code as LangSetting }))}
           />
         </div>
         <div className="hk-row">
@@ -72,7 +51,7 @@ export default function AutomationTab() {
           <span className="status-line__key">{t("auto.hotkeysOn")}</span>
           <Toggle
             on={settings.global_hotkey_enabled}
-            onChange={toggleHotkeys}
+            onChange={() => changeHotkeys((s) => ({ global_hotkey_enabled: !s.global_hotkey_enabled }))}
             aria-label={t("auto.hotkeysOn")}
           />
         </div>
@@ -80,14 +59,14 @@ export default function AutomationTab() {
           <span className="status-line__key">{t("auto.toDhcp")}</span>
           <HotkeyInput
             value={settings.hotkey_dhcp}
-            onChange={(combo) => applyHotkeys({ ...settings, hotkey_dhcp: combo })}
+            onChange={(combo) => changeHotkeys(() => ({ hotkey_dhcp: combo }))}
           />
         </div>
         <div className="hk-row" data-disabled={!settings.global_hotkey_enabled}>
           <span className="status-line__key">{t("auto.toLastStatic")}</span>
           <HotkeyInput
             value={settings.hotkey_static}
-            onChange={(combo) => applyHotkeys({ ...settings, hotkey_static: combo })}
+            onChange={(combo) => changeHotkeys(() => ({ hotkey_static: combo }))}
           />
         </div>
       </div>

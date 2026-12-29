@@ -3,6 +3,7 @@
 
     Stappen:
       1. `tauri build`                -> T8-Lan.exe (met bundle-info gepatcht) + gegenereerde NSIS-script
+      1b. geheimencontrole.py: weigert als er iets in zit dat niet openbaar hoort
       2. T8-Lan.exe ondertekenen
       3. NSIS opnieuw draaien met de getekende exe en een `!uninstfinalize` die de
          uninstaller ondertekent
@@ -32,11 +33,19 @@ foreach ($dir in 'C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin',
 Set-Location $root
 if (-not $SkipBuild) {
     Write-Host '== 1. tauri build (ongetekend) =='
+    # Laat de map van het Windows-account weg uit de exe.
+    $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE\.cargo=cargo"
     npx tauri build
     if ($LASTEXITCODE -ne 0) { throw "tauri build faalde ($LASTEXITCODE)" }
 }
 
 $exe = Join-Path $root 'src-tauri\target\release\T8-Lan.exe'
+# Voor het inpakken, want in de installer zelf is niets meer te lezen. `dist` gaat apart mee: de exe bevat
+# het scherm alleen ingepakt.
+Write-Host '== 1b. staat er niets in dat niet openbaar hoort? =='
+python (Join-Path $PSScriptRoot 'geheimencontrole.py') $exe (Join-Path $root 'dist') (Join-Path $root 'src-tauri\installer') (Join-Path $root 'src-tauri\icons\icon.ico')
+if ($LASTEXITCODE -ne 0) { throw 'niet openbaar materiaal gevonden (of niet te controleren): er wordt niets getekend' }
+
 Write-Host '== 2. T8-Lan.exe ondertekenen =='
 & $sign $exe
 if ($LASTEXITCODE -ne 0) { throw 'ondertekenen van T8-Lan.exe faalde' }

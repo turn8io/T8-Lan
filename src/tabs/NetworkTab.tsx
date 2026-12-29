@@ -1,73 +1,39 @@
-import { useEffect, useRef, useState } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { useState } from "react";
 import { useStore, flash } from "../store";
-import { ipc, type DeviceInfo } from "../lib/ipc";
+import { ipc } from "../lib/ipc";
 import { t, type TKey } from "../lib/i18n";
+import { isRange } from "../lib/ip";
+import { changeSettings } from "../lib/settings";
 import DeviceList from "../components/DeviceList";
+
+/** Wat de scan minder laat vinden. Een nieuwere kern kan een code sturen die hier niet staat. */
+const WARNINGS: Partial<Record<string, TKey>> = {
+  sadp: "network.warn.sadp",
+  firewall: "network.warn.firewall",
+  routed: "network.warn.routed",
+};
 
 /**
  * Netwerkscan: één knop bovenaan die tegelijk de live status toont (voortgang +
- * aantal gevonden apparaten/camera's). Resultaten stromen live binnen via events.
+ * aantal gevonden apparaten/camera's). Resultaten komen live binnen via `lib/scan.ts`.
  */
 export default function NetworkTab() {
   const status = useStore((s) => s.status);
   const settings = useStore((s) => s.settings);
-  const setSettings = useStore((s) => s.setSettings);
   // Scan results live in the store so they survive navigating to another tab and back.
   const devices = useStore((s) => s.scanDevices);
-  const setDevices = useStore((s) => s.setScanDevices);
   const scanned = useStore((s) => s.scanDone);
   const setScanned = useStore((s) => s.setScanDone);
   const pct = useStore((s) => s.scanPct);
-  const setPct = useStore((s) => s.setScanPct);
   const resetScan = useStore((s) => s.resetScan);
   const warnings = useStore((s) => s.scanWarnings);
-  const addWarning = useStore((s) => s.addScanWarning);
   const target = useStore((s) => s.scanTarget);
   const setTarget = useStore((s) => s.setScanTarget);
-  const [scanning, setScanning] = useState(false);
+  const scanning = useStore((s) => s.scanning);
+  const setScanning = useStore((s) => s.setScanning);
   const [menuOpen, setMenuOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const ranges = settings?.scan_ranges ?? [];
-  const unlistenRef = useRef<UnlistenFn[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      listen<DeviceInfo>("scan-device", (e) => {
-        if (cancelled) return;
-        setDevices((prev) => {
-          const i = prev.findIndex((d) => d.ip === e.payload.ip);
-          if (i === -1) return [...prev, e.payload];
-          // Zelfde IP kan via ARP én SADP binnenkomen: samenvoegen i.p.v. negeren,
-          // zodat de rijkere modelinfo (bv. "Hikvision DS-...") de bare "Hikvision" wint.
-          const copy = prev.slice();
-          copy[i] = mergeDevice(prev[i], e.payload);
-          return copy;
-        });
-      }),
-      listen<[number, number]>("scan-progress", (e) => {
-        if (cancelled) return;
-        const [done, total] = e.payload;
-        if (total > 0) setPct(Math.round((done / total) * 100));
-      }),
-      listen<string>("scan-warning", (e) => {
-        if (!cancelled) addWarning(e.payload);
-      }),
-      listen("scan-done", () => {
-        if (!cancelled) {
-          setScanning(false);
-          setPct(100);
-        }
-      }),
-    ]).then((uns) => {
-      unlistenRef.current = uns;
-    });
-    return () => {
-      cancelled = true;
-      unlistenRef.current.forEach((un) => un());
-    };
-  }, []);
 
   const onScan = async () => {
     const adapter = status?.adapter;
@@ -87,12 +53,8 @@ export default function NetworkTab() {
     }
   };
 
-  const saveRanges = async (next: string[]) => {
-    if (!settings) return;
-    const updated = { ...settings, scan_ranges: next };
-    setSettings(updated);
-    await ipc.saveSettings(updated).catch((e) => flash(String(e), "err"));
-  };
+  const saveRanges = (change: (ranges: string[]) => string[]) =>
+    changeSettings((s) => ({ scan_ranges: change(s.scan_ranges) }));
 
   const choose = (range: string) => {
     setTarget(range);
@@ -103,18 +65,18 @@ export default function NetworkTab() {
   // scan nog eens; hier vangen we alleen de tikfout af vóór die in de lijst staat.
   const addRange = async () => {
     const range = draft.replace(/\s+/g, "");
-    if (!RANGE_PATTERN.test(range)) {
+    if (!isRange(range)) {
       flash(t("network.rangeInvalid"), "warn");
       return;
     }
-    if (!ranges.includes(range)) await saveRanges([...ranges, range]);
+    if (!(await saveRanges((all) => (all.includes(range) ? all : [...all, range])))) return;
     setDraft("");
     choose(range);
   };
 
   const removeRange = async (range: string) => {
-    await saveRanges(ranges.filter((r) => r !== range));
-    if (target === range) setTarget("");
+    const saved = await saveRanges((all) => all.filter((r) => r !== range));
+    if (saved && target === range) setTarget("");
   };
 
   const cameraCount = devices.filter((d) => d.is_camera).length;
@@ -198,7 +160,7 @@ export default function NetworkTab() {
 
       {warnings.map((code) => (
         <p key={code} className={code === "routed" ? "hint" : "hint hint--err"}>
-          {t(`network.warn.${code}` as TKey)}
+          {WARNINGS[code] ? t(WARNINGS[code]) : t("network.warn.other").replace("{code}", code)}
         </p>
       ))}
 
@@ -211,26 +173,8 @@ export default function NetworkTab() {
   );
 }
 
-/** "192.168.101.1-254", "192.168.101.0/24", "192.168.101.0" of "192.168.101". */
-const RANGE_PATTERN = /^\d{1,3}\.\d{1,3}\.\d{1,3}(\.\d{1,3}(-\d{1,3}|\/\d{1,2})?)?$/;
-
 const Caret = () => (
   <svg viewBox="0 0 12 12" width="10" height="10" fill="currentColor" aria-hidden="true">
     <path d="M2 4 L10 4 L6 9 Z" />
   </svg>
 );
-
-/** Voeg twee meldingen voor hetzelfde IP samen (ARP, SADP en ONVIF melden elk apart).
- *  Per veld wint de bron met de hoogste rang; de andere vult aan wat ontbreekt. */
-function mergeDevice(a: DeviceInfo, b: DeviceInfo): DeviceInfo {
-  const [hi, lo] = b.rank > a.rank ? [b, a] : [a, b];
-  return {
-    ip: a.ip,
-    brand: hi.brand ?? lo.brand,
-    model: hi.model ?? lo.model,
-    rank: hi.rank,
-    is_camera: a.is_camera || b.is_camera,
-    detail: hi.detail ?? lo.detail,
-    web_url: hi.web_url ?? lo.web_url,
-  };
-}

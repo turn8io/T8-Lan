@@ -1,4 +1,5 @@
-import { ipc, type Settings } from "./ipc";
+import { ipc } from "./ipc";
+import { changeSettings } from "./settings";
 import { askDialog, useStore } from "../store";
 import { t, currentLang, type Lang } from "./i18n";
 
@@ -14,8 +15,10 @@ import { t, currentLang, type Lang } from "./i18n";
 
 const RELEASES_API = "https://api.github.com/repos/turn8io/T8-Lan/releases/latest";
 const RELEASES_PAGE = "https://github.com/turn8io/T8-Lan/releases/latest";
+/** Alleen een download van onze eigen releases; elk ander adres in het antwoord negeren we. */
+const DOWNLOAD_PREFIX = "https://github.com/turn8io/T8-Lan/releases/";
 /** Zoveel starts blijft de melding weg na "niet tonen". Helemaal uitzetten kan bewust niet. */
-export const SNOOZE_STARTS = 10;
+const SNOOZE_STARTS = 10;
 /** Pas na de eerste schermopbouw checken; de start mag er niet trager van worden. */
 const START_DELAY_MS = 3000;
 const FETCH_TIMEOUT_MS = 8000;
@@ -23,7 +26,6 @@ const FETCH_TIMEOUT_MS = 8000;
 type Release = {
   tag_name: string;
   body: string | null;
-  html_url: string;
   assets: { name: string; browser_download_url: string }[];
 };
 
@@ -34,13 +36,13 @@ export type UpdateInfo = {
 };
 
 /** "v0.3.0" / "0.3.0" → [0,3,0]; ongeldig → null. */
-export function parseVersion(s: string): number[] | null {
+function parseVersion(s: string): number[] | null {
   const m = s.trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
   if (!m) return null;
   return [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)];
 }
 
-export function isNewer(candidate: string, current: string): boolean {
+function isNewer(candidate: string, current: string): boolean {
   const a = parseVersion(candidate);
   const b = parseVersion(current);
   if (!a || !b) return false;
@@ -51,7 +53,7 @@ export function isNewer(candidate: string, current: string): boolean {
 }
 
 /** Pakkende regel voor `lang` uit de release-tekst (markers `#XX#...##`). */
-export function headlineFor(body: string | null | undefined, lang: Lang): string | null {
+function headlineFor(body: string | null | undefined, lang: Lang): string | null {
   if (!body) return null;
   const found = new Map<string, string>();
   for (const m of body.matchAll(/#([A-Za-z]{2})#([\s\S]*?)##/g)) {
@@ -61,13 +63,13 @@ export function headlineFor(body: string | null | undefined, lang: Lang): string
   return found.get(lang) ?? found.get("en") ?? found.values().next().value ?? null;
 }
 
-export function toUpdateInfo(release: Release, currentVersion: string, lang: Lang): UpdateInfo | null {
+function toUpdateInfo(release: Release, currentVersion: string, lang: Lang): UpdateInfo | null {
   if (!isNewer(release.tag_name, currentVersion)) return null;
-  const installer = release.assets.find((a) => /setup\.exe$/i.test(a.name)) ?? release.assets[0];
+  const url = release.assets.find((a) => /setup\.exe$/i.test(a.name))?.browser_download_url;
   return {
     version: release.tag_name.replace(/^v/i, ""),
     headline: headlineFor(release.body, lang),
-    downloadUrl: installer?.browser_download_url ?? release.html_url ?? RELEASES_PAGE,
+    downloadUrl: url?.startsWith(DOWNLOAD_PREFIX) ? url : RELEASES_PAGE,
   };
 }
 
@@ -107,7 +109,7 @@ async function runUpdateCheck() {
 
   // Snooze: alleen voor precies deze versie; een nieuwere versie reset de teller.
   if (settings.update_snooze_version === info.version && settings.update_snooze_remaining > 0) {
-    await persist({ ...settings, update_snooze_remaining: settings.update_snooze_remaining - 1 });
+    await changeSettings((s) => ({ update_snooze_remaining: Math.max(0, s.update_snooze_remaining - 1) }));
     return;
   }
 
@@ -123,12 +125,9 @@ async function runUpdateCheck() {
   if (choice === "confirm") {
     await ipc.openExternal(info.downloadUrl).catch(() => {});
   } else if (choice === "alt") {
-    const latest = useStore.getState().settings ?? settings;
-    await persist({ ...latest, update_snooze_version: info.version, update_snooze_remaining: SNOOZE_STARTS });
+    await changeSettings(() => ({
+      update_snooze_version: info.version,
+      update_snooze_remaining: SNOOZE_STARTS,
+    }));
   }
-}
-
-async function persist(next: Settings) {
-  useStore.getState().setSettings(next);
-  await ipc.saveSettings(next).catch(() => {});
 }

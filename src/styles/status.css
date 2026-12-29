@@ -1,0 +1,281 @@
+/* ============================================================
+   Status card + stats
+   ============================================================ */
+
+.status-card {
+  position: relative;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Probleemtoestand van de statuskaart: geen link of DHCP zonder server. Rood, met een
+   duidelijke kop in plaats van waarden, zodat een 169.254-noodadres nooit voor een echt
+   IP wordt aangezien. */
+.status-card--problem {
+  border-color: var(--err);
+}
+.status-problem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.status-problem__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--err);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.status-problem__text {
+  font-size: 11px;
+  line-height: 1.4;
+}
+.status-problem__note {
+  font-size: 10px;
+  color: var(--fg-muted);
+}
+.status-problem > .btn {
+  margin-top: 4px;
+}
+
+/* fading content wrapper: out in 0.5s while switching, in 0.2s when done */
+.status-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: opacity 0.2s var(--ease);
+}
+.status-card__body.is-fading {
+  opacity: 0;
+  transition: opacity 0.5s var(--ease);
+  pointer-events: none;
+}
+
+/* loading ring centered in the IP tile while a switch is applied */
+.card-spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(236, 194, 9, 0.25);
+  border-top-color: var(--t8-yellow);
+  animation: card-spin 0.7s linear infinite;
+  z-index: 2;
+}
+@keyframes card-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.status-card--ok {
+  animation: card-pulse-ok 1.3s var(--ease);
+}
+
+.status-card--err {
+  animation: card-pulse-err 1.3s var(--ease);
+}
+
+@keyframes card-pulse-ok {
+  0% {
+    border-color: var(--ok);
+    background: rgba(74, 222, 128, 0.18);
+    box-shadow: 0 0 14px rgba(74, 222, 128, 0.45);
+  }
+  100% {
+    border-color: var(--border);
+    background: var(--bg-card);
+    box-shadow: none;
+  }
+}
+
+@keyframes card-pulse-err {
+  0% {
+    border-color: var(--err);
+    background: rgba(239, 68, 68, 0.18);
+    box-shadow: 0 0 14px rgba(239, 68, 68, 0.45);
+  }
+  100% {
+    border-color: var(--border);
+    background: var(--bg-card);
+    box-shadow: none;
+  }
+}
+
+/* label-left / control-right tile (network adapter) */
+.tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.tile__label {
+  font-size: 10px;
+  color: var(--fg-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  /* Het label krijgt voorrang (nooit afkappen); de control neemt de restruimte. */
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.tile__control {
+  /* Hooguit 78% van de tegel; bij lange labels (Nederlands, Duits) automatisch smaller
+     i.p.v. buiten de tegel te steken. */
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 78%;
+}
+.tile {
+  overflow: hidden;
+}
+/* shorter controls in the adapter tiles (20% less tall, same font size) */
+.tile__control .cselect__btn,
+.tile__control .ipcombo__input {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.status-line__key {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 300;
+  color: var(--fg-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+/* gateway label + up/down toggle */
+.gw-keyline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+/* inline-editable value (subnet / gateway): looks like text, click to edit */
+.status-edit-val {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 300;
+  color: var(--fg);
+  padding: 2px 0;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  transition: background var(--dur-fast) var(--ease);
+}
+.status-edit-val:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.status-edit-val--edit {
+  cursor: text;
+}
+.status-edit-val--copy {
+  cursor: pointer;
+}
+.status-edit-val:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+.status-edit {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg);
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--t8-yellow);
+  background: var(--bg-input);
+  text-align: right;
+}
+.status-edit:focus {
+  outline: none;
+}
+.gw-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--t8-yellow);
+  cursor: pointer;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.gw-arrow:hover:not(:disabled) {
+  opacity: 0.7;
+}
+.gw-arrow:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  color: var(--fg-faint);
+}
+
+.status-card__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+/* second column (the value) always right-aligns to the card edge */
+.status-card__row > :last-child {
+  min-width: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sparkline {
+  height: 48px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  text-align: center;
+}
+
+/* ping value in the stats tile */
+.ping-stat-val {
+  font-size: 12px;
+  color: var(--t8-yellow);
+}
+
+/* newest ping point: a small glowing dot that pulses to show it's running */
+.spark-dot--live {
+  animation: spark-glow 1s ease-in-out infinite;
+}
+@keyframes spark-glow {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 0.5px var(--t8-yellow));
+  }
+  50% {
+    filter: drop-shadow(0 0 3px var(--t8-yellow));
+  }
+}
+
+/* ============================================================
+   Inline status, chips, recents
+   ============================================================ */
+
+.input--invalid {
+  border-color: var(--err) !important;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.2) !important;
+}

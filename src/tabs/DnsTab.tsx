@@ -1,6 +1,10 @@
 import { useStore } from "../store";
-import { ipc, dnsPrimary, dnsServers, type DnsPreset } from "../lib/ipc";
+import { dnsPrimary, dnsServers, type DnsPreset } from "../lib/ipc";
 import { t } from "../lib/i18n";
+import { changeSettings } from "../lib/settings";
+import { isEmptyOrIpv4 } from "../lib/ip";
+import DraftInput, { type Check } from "../components/DraftInput";
+import Loading from "../components/Loading";
 import Toggle from "../components/Toggle";
 import Select from "../components/Select";
 
@@ -12,31 +16,30 @@ const PRESET_OPTIONS = [
   { value: "custom", label: "Custom" },
 ];
 
+const SERVER: Check = { ok: isEmptyOrIpv4, error: "invalid.ip" };
+
 export default function DnsTab() {
   const settings = useStore((s) => s.settings);
-  const setSettings = useStore((s) => s.setSettings);
   const dnsAlive = useStore((s) => s.dnsAlive);
   const dnsRtt = useStore((s) => s.dnsRtt);
 
-  if (!settings) return <p className="hint">{t("common.loading")}</p>;
+  if (!settings) return <Loading />;
 
   const dns = settings.dns;
   const target = dnsPrimary(settings);
   const [primary, secondary] = dnsServers(settings);
 
-  const update = async (patch: Partial<typeof settings.dns>) => {
-    const next = { ...settings, dns: { ...settings.dns, ...patch } };
-    setSettings(next);
-    await ipc.saveSettings(next).catch(console.error);
-  };
+  const update = (patch: Partial<typeof dns>) =>
+    changeSettings((s) => ({ dns: { ...s.dns, ...patch } }));
 
   // Editing a server forces the custom preset (seeding both fields from the
   // currently effective values).
-  const setServer = (which: "primary" | "secondary", value: string) =>
-    update({
-      preset: "custom",
-      custom_primary: which === "primary" ? value : primary,
-      custom_secondary: which === "secondary" ? value : secondary,
+  const setServer = (patch: { custom_primary?: string; custom_secondary?: string }) =>
+    changeSettings((s) => {
+      const [first, second] = dnsServers(s);
+      return {
+        dns: { ...s.dns, preset: "custom", custom_primary: first, custom_secondary: second, ...patch },
+      };
     });
 
   return (
@@ -49,11 +52,11 @@ export default function DnsTab() {
               dnsAlive === null ? "" : dnsAlive ? "tab__dot--ok" : "tab__dot--err"
             } dns-health__dot`}
           />
-          {target ?? "—"}
+          {target ?? "-"}
         </span>
         <span className="mono dns-health__rtt">
           {target == null
-            ? "—"
+            ? "-"
             : dnsAlive === false
               ? t("dns.noReply")
               : dnsRtt != null
@@ -82,19 +85,21 @@ export default function DnsTab() {
         />
 
         <span className="status-line__key">{t("dns.primary")}</span>
-        <input
+        <DraftInput
           className="input mono dns-server-input"
           placeholder="1.1.1.1"
           value={primary}
-          onChange={(e) => setServer("primary", e.target.value)}
+          check={SERVER}
+          onSave={(v) => setServer({ custom_primary: v })}
         />
 
         <span className="status-line__key">{t("dns.fallback")}</span>
-        <input
+        <DraftInput
           className="input mono dns-server-input"
           placeholder="1.0.0.1"
           value={secondary}
-          onChange={(e) => setServer("secondary", e.target.value)}
+          check={SERVER}
+          onSave={(v) => setServer({ custom_secondary: v })}
         />
       </div>
     </section>

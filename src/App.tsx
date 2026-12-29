@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import Titlebar from "./components/Titlebar";
 import Tabs, { type TabKey } from "./components/Tabs";
 import {
@@ -7,7 +6,7 @@ import {
   IconSubnet,
   IconDhcp,
   IconWifi,
-  IconDns,
+  IconGlobe,
   IconPing,
   IconSettings,
   IconAbout,
@@ -21,17 +20,19 @@ import DnsTab from "./tabs/DnsTab";
 import PingTab from "./tabs/PingTab";
 import AutomationTab from "./tabs/AutomationTab";
 import AboutTab from "./tabs/AboutTab";
-import { useStore, flash } from "./store";
-import { ipc, dnsPrimary, type SwitchResultEvent, type DhcpStatus } from "./lib/ipc";
+import { useStore, flash, askDialog } from "./store";
+import { ipc, dnsPrimary, type SwitchResultEvent, type DhcpRivalEvent, type DhcpStatus } from "./lib/ipc";
 import { t, resolveLang, setLanguage } from "./lib/i18n";
 import { scheduleUpdateCheck } from "./lib/update";
+import { subscribe } from "./lib/events";
+import { listenToScan } from "./lib/scan";
+import { reloadSettings } from "./lib/settings";
+import { refreshStatus } from "./lib/actions";
 
 export default function App() {
   const [active, setActive] = useState<TabKey>("adapter");
   const [prev, setPrev] = useState<TabKey>("adapter");
   const status = useStore((s) => s.status);
-  const setStatus = useStore((s) => s.setStatus);
-  const setSettings = useStore((s) => s.setSettings);
   const dnsAlive = useStore((s) => s.dnsAlive);
   const pingRequest = useStore((s) => s.pingRequest);
   const dhcpRunning = useStore((s) => s.dhcpStatus?.running ?? false);
@@ -56,7 +57,7 @@ export default function App() {
     {
       key: "dns" as TabKey,
       label: t("tab.dns"),
-      icon: <IconDns />,
+      icon: <IconGlobe />,
       tone: dnsAlive === null ? undefined : dnsAlive ? ("ok" as const) : ("err" as const),
     },
     { key: "ping" as TabKey, label: t("tab.ping"), icon: <IconPing /> },
@@ -65,38 +66,44 @@ export default function App() {
   ];
 
   useEffect(() => {
-    ipc
-      .loadSettings()
-      .then((s) => {
-        setSettings(s);
-        scheduleUpdateCheck();
-      })
-      .catch(console.error);
-    ipc.getCurrentStatus().then(setStatus).catch(console.error);
+    void reloadSettings().then((s) => {
+      if (s) void refreshStatus().catch(() => {});
+      else flash(t("common.loadFailed"), "err");
+    });
+    const stopScan = listenToScan();
     // DHCP-serverstatus globaal volgen (badge op de tab, ook als de tab niet open is).
     ipc.dhcpStatus().then((s) => useStore.getState().setDhcpStatus(s)).catch(() => {});
-    let unlistenDhcp: UnlistenFn | undefined;
-    listen<DhcpStatus>("dhcp-status", (e) => useStore.getState().setDhcpStatus(e.payload)).then(
-      (u) => {
-        unlistenDhcp = u;
-      },
-    );
-
-    let unlisten: UnlistenFn | undefined;
-    listen<SwitchResultEvent>("switch-result", (event) => {
-      const p = event.payload;
+    const stopDhcp = subscribe<DhcpStatus>("dhcp-status", (s) => useStore.getState().setDhcpStatus(s));
+    const stopRival = subscribe<DhcpRivalEvent>("dhcp-rival", ({ ip, adapter }) => {
+      void refreshStatus().catch(() => {});
+      void askDialog({
+        title: t("dhcp.rivalStoppedTitle"),
+        body: t("dhcp.rivalStoppedBody").replace("{ip}", ip).replace("{adapter}", adapter),
+        cancelLabel: "OK",
+        danger: true,
+      });
+    });
+    const stopSwitch = subscribe<SwitchResultEvent>("switch-result", (p) => {
       useStore.getState().setSwitchPulse({ kind: p.ok ? "ok" : "err", at: Date.now() });
       if (!p.ok) flash(p.msg, "err");
-      ipc.getCurrentStatus().then(setStatus).catch(() => {});
-    }).then((u) => {
-      unlisten = u;
+      // Een wissel via systeemvak of sneltoets wijzigt ook de recente adressen; een oude kopie
+      // zou die bij de volgende opslag weer wissen.
+      void reloadSettings().then(refreshStatus).catch(() => {});
     });
 
     return () => {
-      if (unlisten) unlisten();
-      if (unlistenDhcp) unlistenDhcp();
+      stopScan();
+      stopDhcp();
+      stopRival();
+      stopSwitch();
     };
-  }, [setSettings, setStatus]);
+  }, []);
+
+  // Pas als de instellingen er zijn, want daarin staat of de melding is uitgesteld.
+  const loaded = useStore((s) => s.settings !== null);
+  useEffect(() => {
+    if (loaded) scheduleUpdateCheck();
+  }, [loaded]);
 
   // Pause all CSS animations when the window loses focus (mostly: hidden tray
   // app). The software compositor then does no work for animations nobody sees.
@@ -124,19 +131,25 @@ export default function App() {
   // Continuous DNS health ping (2x/sec) → green/red dot on the DNS tab.
   useEffect(() => {
     let cancelled = false;
-    const tick = async () => {
+    // Een antwoord mag langer duren dan de tussentijd. Dan slaan we een beurt over, zodat een
+    // laat antwoord nooit een nieuwer overschrijft.
+    let waiting = false;
+    const targetNow = () => {
       const s = useStore.getState().settings;
-      const target = s ? dnsPrimary(s) : null;
+      return s ? dnsPrimary(s) : null;
+    };
+    const tick = async () => {
+      if (waiting) return;
+      const target = targetNow();
       if (!target) {
         useStore.getState().setDnsHealth(null, null);
         return;
       }
-      try {
-        const r = await ipc.dnsPing(target);
-        if (!cancelled) useStore.getState().setDnsHealth(r.rtt_ms !== null, r.rtt_ms);
-      } catch {
-        if (!cancelled) useStore.getState().setDnsHealth(false, null);
-      }
+      waiting = true;
+      const rtt = await ipc.dnsPing(target).then((r) => r.rtt_ms, () => null);
+      waiting = false;
+      // Intussen een andere server gekozen: dit antwoord gaat over de vorige.
+      if (!cancelled && target === targetNow()) useStore.getState().setDnsHealth(rtt !== null, rtt);
     };
     const id = window.setInterval(tick, 500);
     tick();

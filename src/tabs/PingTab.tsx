@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { useEffect, useMemo, useState } from "react";
 import { ipc, type PingResult } from "../lib/ipc";
-import { useStore } from "../store";
+import { subscribe } from "../lib/events";
+import { isValidIpv4 } from "../lib/ip";
+import { useStore, flash } from "../store";
 import { t } from "../lib/i18n";
 
 const HISTORY = 60;
@@ -10,24 +11,18 @@ export default function PingTab() {
   const currentIp = useStore((s) => s.status?.adapter?.current_ip ?? null);
   const pingRequest = useStore((s) => s.pingRequest);
   const clearPingRequest = useStore((s) => s.clearPingRequest);
-  // Start with the subnet of the active adapter ("192.168.62."), so checking
+  // Start with the subnet of the active adapter ("192.168.1."), so checking
   // whether an address is free only needs the last number.
   const [target, setTarget] = useState(subnetPrefix(currentIp));
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<PingResult[]>([]);
-  const unlistenRef = useRef<UnlistenFn | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    listen<PingResult>("ping-result", (event) => {
-      if (cancelled) return;
-      setResults((prev) => [...prev.slice(-(HISTORY - 1)), event.payload]);
-    }).then((un) => {
-      unlistenRef.current = un;
-    });
+    const stopListening = subscribe<PingResult>("ping-result", (result) =>
+      setResults((prev) => [...prev.slice(-(HISTORY - 1)), result]),
+    );
     return () => {
-      cancelled = true;
-      if (unlistenRef.current) unlistenRef.current();
+      stopListening();
       ipc.pingStop().catch(() => {});
     };
   }, []);
@@ -40,11 +35,19 @@ export default function PingTab() {
 
   const startTarget = async (ip: string) => {
     const tgt = ip.trim();
-    if (!tgt) return;
-    await ipc.pingStop().catch(() => {});
-    await ipc.pingStart(tgt).catch(() => {});
-    setRunning(true);
+    if (!isValidIpv4(tgt)) {
+      flash(t("invalid.ip").replace("{value}", tgt), "warn");
+      return;
+    }
     setResults([]);
+    try {
+      await ipc.pingStop();
+      await ipc.pingStart(tgt);
+      setRunning(true);
+    } catch (e) {
+      setRunning(false);
+      flash(String(e), "err");
+    }
   };
 
   const start = () => startTarget(target);
@@ -59,9 +62,17 @@ export default function PingTab() {
   }, [pingRequest?.at]);
 
   const stop = async () => {
-    await ipc.pingStop();
-    setRunning(false);
+    try {
+      await ipc.pingStop();
+      setRunning(false);
+    } catch (e) {
+      flash(String(e), "err");
+    }
   };
+
+  // Geen antwoord is gewoon verlies; elke andere fout is een reden die de monteur moet zien.
+  const lastError = results[results.length - 1]?.error;
+  const problem = lastError && lastError !== "timeout" ? lastError : null;
 
   const stats = useMemo(() => computeStats(results), [results]);
 
@@ -94,12 +105,14 @@ export default function PingTab() {
         <Stat label={t("ping.loss")} val={`${stats.loss.toFixed(0)}%`} />
       </div>
 
+      {problem && <p className="hint hint--err">{problem}</p>}
+
       <Sparkline results={results} running={running} />
     </section>
   );
 }
 
-/** "192.168.62.15" -> "192.168.62."; empty when there is no IPv4 address. */
+/** "192.168.1.15" -> "192.168.1."; empty when there is no IPv4 address. */
 function subnetPrefix(ip: string | null): string {
   const parts = ip?.split(".") ?? [];
   return parts.length === 4 ? parts.slice(0, 3).join(".") + "." : "";
@@ -115,7 +128,7 @@ function Stat({ label, val }: { label: string; val: string }) {
 }
 
 function fmtMs(v: number | null): string {
-  if (v === null || Number.isNaN(v)) return "—";
+  if (v === null || Number.isNaN(v)) return "-";
   return `${Math.round(v)} ms`;
 }
 

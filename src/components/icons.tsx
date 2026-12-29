@@ -39,13 +39,6 @@ export const IconDhcp = ({ size = 18 }: IconProps) => (
   </svg>
 );
 
-export const IconDns = ({ size = 18 }: IconProps) => (
-  <svg {...base(size)}>
-    <circle cx="12" cy="12" r="9" />
-    <path d="M3 12h18M12 3c2.5 2.5 4 5.7 4 9s-1.5 6.5-4 9c-2.5-2.5-4-5.7-4-9s1.5-6.5 4-9z" />
-  </svg>
-);
-
 export const IconPing = ({ size = 18 }: IconProps) => (
   <svg {...base(size)}>
     <path d="M2 12h4l3 8 4-16 3 8h6" />
@@ -87,5 +80,33 @@ export const IconGlobe = ({ size = 18 }: IconProps) => (
   <svg {...base(size)}>
     <circle cx="12" cy="12" r="9" />
     <path d="M3 12h18M12 3c2.5 2.5 4 5.7 4 9s-1.5 6.5-4 9c-2.5-2.5-4-5.7-4-9s1.5-6.5 4-9z" />
+  </svg>
+);
+
+/** Kleine pijltjes op een vlak van 12 bij 12. */
+const arrow = (size: number, strokeWidth: number) => ({
+  viewBox: "0 0 12 12",
+  width: size,
+  height: size,
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth,
+});
+
+export const IconChevron = ({ size = 10 }: IconProps) => (
+  <svg {...arrow(size, 1.5)}>
+    <path d="M3 4.5 L6 7.5 L9 4.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+export const IconArrowUp = ({ size = 10 }: IconProps) => (
+  <svg {...arrow(size, 1.6)}>
+    <path d="M6 9.5 V2.5 M3 5.5 L6 2.5 L9 5.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+export const IconArrowDown = ({ size = 10 }: IconProps) => (
+  <svg {...arrow(size, 1.6)}>
+    <path d="M6 2.5 V9.5 M3 6.5 L6 9.5 L9 6.5" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );

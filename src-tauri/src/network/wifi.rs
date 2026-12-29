@@ -23,7 +23,10 @@ where
     let open =
         unsafe { WlanOpenHandle(WLAN_CLIENT_VERSION, None, &mut negotiated, &mut client_handle) };
     if open != 0 {
-        return Err(format!("WlanOpenHandle faalt: WIN32 {open}"));
+        return Err(say!(
+            "WiFi is niet beschikbaar. Controleer of deze pc een WiFi-kaart heeft en of die aan staat. (code {open})",
+            "WiFi is not available. Check that this PC has a WiFi card and that it is switched on. (code {open})"
+        ));
     }
 
     let mut list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();

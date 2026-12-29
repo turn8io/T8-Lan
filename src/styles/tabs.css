@@ -1,0 +1,282 @@
+/* ============================================================
+   Icon tabs + smart tooltip
+   ============================================================ */
+
+.tabs {
+  display: flex;
+  flex-shrink: 0;
+  padding: 2px 4px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+  position: relative;
+}
+
+.tab {
+  flex: 1;
+  min-width: 0;
+  padding: 0; /* geen browser-standaardpadding: acht tabs moeten in de smalle shell passen */
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-muted);
+  border-radius: 5px;
+  position: relative;
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.tab:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--fg);
+}
+
+.tab[data-active="true"] {
+  color: var(--t8-yellow);
+  background: rgba(236, 194, 9, 0.1);
+}
+
+.tab[data-active="true"]::after {
+  content: "";
+  position: absolute;
+  left: 25%;
+  right: 25%;
+  bottom: -4px;
+  height: 2px;
+  background: var(--t8-yellow);
+  border-radius: 2px 2px 0 0;
+  box-shadow: 0 0 6px var(--t8-yellow);
+}
+
+.tab__icon {
+  display: inline-flex;
+  position: relative;
+  z-index: 1;
+}
+
+/* DNS-gezondheid: het wereldbol-icoon kleurt zelf groen of rood. Bewust geen streep
+   eronder: die leest als de gele actieve-tab-streep. De kleur wint ook van het actieve
+   geel; dat de tab actief is zie je aan achtergrond en streep. */
+.tab[data-tone="ok"] .tab__icon {
+  color: var(--ok);
+}
+.tab[data-tone="err"] .tab__icon {
+  color: var(--err);
+}
+
+/* DNS health dot (top-right of the DNS tab) */
+.tab__dot {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.tab__dot--ok {
+  background: var(--ok);
+  box-shadow: 0 0 4px var(--ok);
+}
+.tab__dot--err {
+  background: var(--err);
+  box-shadow: 0 0 4px var(--err);
+}
+/* DHCP-server actief: gele stip op de DHCP-tab, zichtbaar vanaf elke tab. */
+.tab__dot--warn {
+  background: var(--t8-yellow);
+  box-shadow: 0 0 4px var(--t8-yellow);
+  animation: dot-pulse 1.6s ease-in-out infinite;
+}
+@keyframes dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* inline variant inside the DNS tab health row */
+.dns-health__dot {
+  position: static;
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.dns-health__rtt {
+  font-size: 12px;
+  color: var(--fg);
+}
+
+/* DNS tile: 2-col grid → preset dropdown + both DNS fields are equally wide. */
+.dns-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 6px 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 8px;
+}
+.dns-toggle-cell {
+  justify-self: end;
+  display: inline-flex;
+}
+.dns-server-input {
+  min-width: 0;
+  text-align: right;
+}
+
+/* ============================================================
+   Unified tooltip (huisstijl) — gebruikt door tabs, titlebar,
+   copy-knop, etc. via <Tooltip> / <CopyButton> / Tabs.
+   ============================================================ */
+
+.tt-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.tooltip {
+  position: absolute;
+  z-index: 60;
+  background: #000;
+  color: var(--fg);
+  font-size: 10px;
+  font-weight: 500;
+  padding: 3px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  animation: tip-in 90ms var(--ease);
+}
+
+.tooltip--bottom {
+  top: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.tooltip--top {
+  bottom: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.tooltip--left {
+  right: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+@keyframes tip-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ============================================================
+   Tab stage + slide transitions
+   ============================================================ */
+
+.tab-stage {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+}
+
+.tab-panel {
+  position: absolute;
+  inset: 0;
+  padding: 10px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  animation: tab-in var(--dur-tab) var(--ease) both;
+}
+
+.tab-stage[data-direction="forward"] .tab-panel {
+  animation-name: tab-slide-r;
+}
+.tab-stage[data-direction="back"] .tab-panel {
+  animation-name: tab-slide-l;
+}
+
+@keyframes tab-slide-r {
+  from {
+    transform: translateX(10px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes tab-slide-l {
+  from {
+    transform: translateX(-10px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes tab-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.tab-panel::-webkit-scrollbar {
+  width: 5px;
+}
+.tab-panel::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+}
+
+/* ============================================================
+   Tab content
+   ============================================================ */
+
+.tab-content {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.hint {
+  margin: 0;
+  font-size: 10px;
+  color: var(--fg-faint);
+  line-height: 1.45;
+}
+.hint--err {
+  color: var(--err);
+}
+/* er loopt iets waar je op wacht: draaiend ringetje voor de tekst */
+.hint--busy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--t8-yellow);
+}
+.hint--busy::before {
+  content: "";
+  flex-shrink: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid rgba(236, 194, 9, 0.25);
+  border-top-color: var(--t8-yellow);
+  animation: card-spin 0.7s linear infinite;
+}

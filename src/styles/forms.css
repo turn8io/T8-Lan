@@ -1,0 +1,172 @@
+/* ============================================================
+   Form primitives (compact)
+   ============================================================ */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.field__label {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.input,
+.select {
+  background: var(--bg-input);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 11px;
+  outline: none;
+  width: 100%;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.input:focus,
+.select:focus {
+  background: var(--bg-input-focus);
+  border-color: var(--t8-yellow);
+  box-shadow: 0 0 0 2px rgba(236, 194, 9, 0.2);
+}
+
+.input:disabled,
+.select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.select {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--fg-muted) 50%),
+    linear-gradient(135deg, var(--fg-muted) 50%, transparent 50%);
+  background-position: calc(100% - 12px) 50%, calc(100% - 8px) 50%;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  padding-right: 22px;
+}
+
+.row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+.row > .input {
+  flex: 1;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 5px;
+  font-weight: 600;
+  font-size: 11px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn--primary {
+  background: var(--t8-yellow);
+  color: #1a1a1a;
+}
+.btn--primary:hover:not(:disabled) {
+  background: var(--t8-yellow-soft);
+  box-shadow: 0 0 12px rgba(236, 194, 9, 0.5);
+}
+.btn--primary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn--ghost {
+  background: var(--bg-card);
+  border-color: var(--border);
+  color: var(--fg);
+}
+.btn--ghost:hover:not(:disabled) {
+  background: var(--bg-input-focus);
+  border-color: var(--border-strong);
+}
+
+.btn--danger {
+  background: var(--err);
+  color: #fff;
+}
+.btn--danger:hover:not(:disabled) {
+  background: #f87171;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.5);
+}
+.btn--danger:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn--full {
+  width: 100%;
+}
+
+/* zelfde hoogte als het CARD-invoerveld (Select met 2px verticale padding) */
+.btn--compact {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+/* ============================================================
+   Toggle (schuivend rondje in ovaal)
+   ============================================================ */
+
+.toggle {
+  position: relative;
+  width: 38px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 999px;
+}
+
+.toggle__track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.toggle__dot {
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: var(--fg-muted);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.toggle[data-on="true"] .toggle__track {
+  background: var(--t8-yellow);
+  border-color: var(--t8-yellow);
+  box-shadow: 0 0 10px rgba(236, 194, 9, 0.45);
+}
+
+.toggle[data-on="true"] .toggle__dot {
+  transform: translateX(18px);
+  background: #1a1a1a;
+}

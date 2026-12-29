@@ -1,6 +1,6 @@
 [package]
 name = "t8-lan"
-version = "0.6.1"
+version = "0.6.3"
 description = "Snel schakelen tussen statisch IP en DHCP op Windows. Door Turn8."
 authors = ["Turn8 <info@turn8.io>"]
 edition = "2021"
@@ -62,6 +62,8 @@ features = [
     "Devices_WiFiDirect",
     "Foundation",
     "Security_Credentials",
+    # Herstelgegevens na een harde stop (src/recovery.rs)
+    "Win32_System_Registry",
     "Win32_System_WinRT",
     "Win32_Foundation",
     "Win32_Globalization",
@@ -72,7 +74,11 @@ features = [
     "Win32_Networking_WinHttp",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
 ]

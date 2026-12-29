@@ -10,11 +10,10 @@
 //!   antwoordt ook als het in een ander subnet staat, zoals op het noodadres 192.168.0.200
 //!   dat het neemt zonder DHCP-server. Zo'n bord vindt de ARP-sweep nooit.
 
-use super::{probe, rank, DeviceInfo};
-use socket2::{Domain, Protocol, Socket, Type};
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::time::{Duration, Instant};
+use super::{listen, probe, rank, DeviceInfo};
+use std::io::Read;
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::time::Duration;
 
 pub const BRAND: &str = "Devantech";
 /// Standaardpoort voor de TCP-commando's (op het bord aan te passen).
@@ -28,10 +27,8 @@ const DISCOVERY_REPEAT: Duration = Duration::from_millis(800);
 /// Lees module-info via TCP. Geeft `(type, detail)`, bv. `("ETH002", "Relaiskaart,
 /// hardware 2, firmware 5")`, of `None` als er geen Devantech-bord op 17494 zit.
 pub fn fingerprint(src: Ipv4Addr, ip: &str) -> Option<(String, String)> {
-    let mut stream = probe::connect(src, ip, TCP_PORT, Duration::from_millis(400))?;
-    stream.set_read_timeout(Some(Duration::from_millis(1000))).ok()?;
-    stream.set_write_timeout(Some(Duration::from_millis(500))).ok()?;
-    stream.write_all(&[GET_MODULE_INFO]).ok()?;
+    let (connect, read) = (Duration::from_millis(400), Duration::from_millis(1000));
+    let mut stream = probe::ask(src, ip, TCP_PORT, connect, read, &[GET_MODULE_INFO])?;
     let mut buf = [0u8; 3];
     stream.read_exact(&mut buf).ok()?;
     Some(describe(buf))
@@ -44,7 +41,7 @@ fn describe([id, hw, fw]: [u8; 3]) -> (String, String) {
         18 => "ETH002".to_string(),
         _ => format!("module {id}"),
     };
-    (model, format!("Relaiskaart, hardware {hw}, firmware {fw}"))
+    (model, say!("Relaiskaart, hardware {hw}, firmware {fw}", "Relay board, hardware {hw}, firmware {fw}"))
 }
 
 /// Stuur de discovery-broadcast via adapter `iface` en meld elk bord dat antwoordt.
@@ -59,39 +56,23 @@ where
     let Ok(socket) = bind_socket(iface) else {
         return;
     };
-    let dest: SocketAddr = SocketAddrV4::new(Ipv4Addr::BROADCAST, DISCOVERY_PORT).into();
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(300)));
-    let deadline = Instant::now() + listen;
-    let mut next_send = Instant::now();
-    let mut seen: Vec<Ipv4Addr> = Vec::new();
-    let mut buf = [0u8; 1024];
-
-    while Instant::now() < deadline {
-        if Instant::now() >= next_send {
-            let _ = socket.send_to(DISCOVERY_MSG, dest);
-            next_send += DISCOVERY_REPEAT;
-        }
-        let Ok((n, SocketAddr::V4(from))) = socket.recv_from(&mut buf) else {
-            continue;
-        };
-        let ip = *from.ip();
-        if ip == iface || seen.contains(&ip) {
-            continue;
-        }
-        if let Some(name) = parse_discovery(&buf[..n]) {
-            seen.push(ip);
-            on_device(discovered(ip, name, in_range(ip)));
-        }
-    }
+    let ask = || {
+        let _ = socket.send_to(DISCOVERY_MSG, SocketAddrV4::new(Ipv4Addr::BROADCAST, DISCOVERY_PORT));
+        DISCOVERY_REPEAT
+    };
+    let read = |data: &[u8], from: Ipv4Addr| {
+        let name = parse_discovery(data).filter(|_| from != iface)?;
+        Some((from.to_string(), discovered(from, name, in_range(from))))
+    };
+    listen::ask_and_listen(&socket, listen, ask, read, on_device);
 }
 
 /// Bind op `iface:30303`: Devantech antwoordt op de poort waar de vraag vandaan kwam, en
 /// via het adapter-IP gaat de broadcast over de gekozen netwerkkaart.
 fn bind_socket(iface: Ipv4Addr) -> std::io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.set_reuse_address(true)?;
+    let addr = SocketAddrV4::new(iface, DISCOVERY_PORT);
+    let socket = listen::bind(addr, true, Duration::from_millis(300))?;
     socket.set_broadcast(true)?;
-    socket.bind(&SocketAddr::from(SocketAddrV4::new(iface, DISCOVERY_PORT)).into())?;
     Ok(socket.into())
 }
 
@@ -119,15 +100,18 @@ fn parse_discovery(data: &[u8]) -> Option<String> {
 
 fn discovered(ip: Ipv4Addr, name: String, in_range: bool) -> DeviceInfo {
     let detail = if in_range {
-        format!("Relaiskaart \"{name}\"")
+        say!("Relaiskaart \"{name}\"", "Relay board \"{name}\"")
     } else {
-        format!("Relaiskaart \"{name}\", ander subnet: zet de pc in hetzelfde subnet om het bord te openen")
+        say!(
+            "Relaiskaart \"{name}\", ander subnet: zet de pc in hetzelfde subnet om het bord te openen",
+            "Relay board \"{name}\", other subnet: put the PC in the same subnet to open the board"
+        )
     };
     DeviceInfo {
         ip: ip.to_string(),
         brand: Some(BRAND.to_string()),
         model: None,
-        rank: rank::SADP,
+        rank: rank::ANSWERED,
         is_camera: false,
         detail: Some(detail),
         web_url: in_range.then(|| format!("http://{ip}")),
@@ -137,13 +121,18 @@ fn discovered(ip: Ipv4Addr, name: String, in_range: bool) -> DeviceInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::in_language;
+    use std::io::Write;
 
     #[test]
     fn module_id_18_is_an_eth002() {
-        assert_eq!(
-            describe([18, 2, 5]),
-            ("ETH002".to_string(), "Relaiskaart, hardware 2, firmware 5".to_string())
-        );
+        for (lang, detail) in [
+            ("nl", "Relaiskaart, hardware 2, firmware 5"),
+            ("en", "Relay board, hardware 2, firmware 5"),
+        ] {
+            let found = in_language(lang, || describe([18, 2, 5]));
+            assert_eq!(found, ("ETH002".to_string(), detail.to_string()));
+        }
         assert_eq!(describe([99, 1, 1]).0, "module 99");
     }
 
@@ -166,6 +155,15 @@ mod tests {
         assert_eq!(found.map(|f| f.0).as_deref(), Some("ETH002"));
     }
 
+    /// Wat een apparaat ook stuurt, het programma mag er nooit op stoppen.
+    #[test]
+    fn broken_answers_never_stop_the_program() {
+        for broken in crate::util::mangled(b"ETH002 Kast\r\n\x04Kast-relais\r\n\x05\xc0\xa8\x00\xc8\n") {
+            let _ = parse_discovery(&broken);
+            let _ = parse_discovery(broken.get(13..).unwrap_or_default());
+        }
+    }
+
     #[test]
     fn ignores_our_own_discovery_echo() {
         assert_eq!(parse_discovery(DISCOVERY_MSG), None);
@@ -181,12 +179,15 @@ mod tests {
 
     #[test]
     fn board_outside_the_range_has_no_link() {
-        let dev = discovered(Ipv4Addr::new(192, 168, 0, 200), "ETH002".into(), false);
-        assert!(dev.web_url.is_none());
-        assert!(dev.detail.unwrap().contains("ander subnet"));
+        for (lang, reason) in [("nl", "ander subnet"), ("en", "other subnet")] {
+            let board = || discovered(Ipv4Addr::new(192, 168, 0, 200), "ETH002".into(), false);
+            let dev = in_language(lang, board);
+            assert!(dev.web_url.is_none());
+            assert!(dev.detail.unwrap().contains(reason));
+        }
     }
 
-    /// Live: `T8_SCAN_IP=192.168.62.225 T8_ETH_IP=192.168.62.50 cargo test --lib devantech_live -- --ignored --nocapture`.
+    /// Live: `T8_SCAN_IP=192.168.1.225 T8_ETH_IP=192.168.1.50 cargo test --lib devantech_live -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn devantech_live() {

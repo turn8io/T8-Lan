@@ -1,0 +1,105 @@
+/* ============================================================
+   Hotkey assignment
+   ============================================================ */
+
+.hk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.hk-row[data-disabled="true"] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* taalkeuze: zelfde breedte als de hotkey-knoppen eronder */
+.lang-select {
+  width: 118px;
+  flex-shrink: 0;
+}
+
+/* Keuzelijst of schakelaar als waarde in een gegevensrij (grid): rechts aangesloten. */
+.dhcp-method {
+  width: 118px;
+  justify-self: end;
+}
+.status-card__row > .toggle {
+  justify-self: end;
+}
+
+.hotkey-input {
+  min-width: 96px;
+  text-align: center;
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 10px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  color: var(--fg);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.hotkey-input:hover {
+  background: var(--bg-input-focus);
+}
+
+.hotkey-input[data-capturing="true"] {
+  border-color: var(--t8-yellow);
+  box-shadow: 0 0 0 2px rgba(236, 194, 9, 0.25);
+  color: var(--t8-yellow);
+}
+
+/* ============================================================
+   SSID rules editor
+   ============================================================ */
+
+.ssid-list {
+  list-style: none;
+  margin: 0 0 5px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ssid-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 8px;
+}
+
+.ssid-card__top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ssid-card__ssid {
+  flex: 1;
+  min-width: 0;
+}
+
+.ssid-card__action {
+  width: 76px;
+  flex-shrink: 0;
+}
+
+.ssid-card__ip {
+  width: 100%;
+}
+
+.ssid-card__del {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}

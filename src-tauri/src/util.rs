@@ -11,6 +11,11 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Een MAC-adres als tekst: "50:E5:38:00:00:04".
+pub fn mac_text(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
+}
+
 /// Een geldig gevormde (8-4-4-4-12, hoofdletters) pseudo-UUID voor discovery-protocollen
 /// (SADP, WS-Discovery). Geen crypto-eisen: uniek per aanroep is genoeg.
 pub fn pseudo_uuid() -> String {
@@ -42,7 +47,7 @@ pub fn pseudo_uuid() -> String {
 }
 
 /// Houdt precies één lopende achtergrondtaak vast en breekt een eventuele vorige
-/// taak af bij vervanging. Gedeeld door de ping-loop ([`crate::commands::PingController`])
+/// taak af bij vervanging. Gedeeld door de ping-loop ([`crate::commands::ping::PingController`])
 /// en de SSID-watcher ([`crate::ssid_watcher::SsidWatcher`]).
 pub struct AbortableTask {
     handle: TokioMutex<Option<JoinHandle<()>>>,
@@ -77,6 +82,22 @@ impl Default for AbortableTask {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Kapotte varianten van een echt antwoord, voor de proeven op alles wat van het netwerk
+/// komt: op elke plek afgekapt, een byte vervangen, of een lastig teken ertussen.
+#[cfg(test)]
+pub fn mangled(sample: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for at in 0..=sample.len() {
+        let (head, tail) = sample.split_at(at);
+        out.push(head.to_vec());
+        for insert in ["%aé".as_bytes(), b"%\xff", b"\xff", b"\0", b"<", b">", b"%"] {
+            out.push([head, insert, tail].concat());
+            out.push([head, insert, tail.get(1..).unwrap_or_default()].concat());
+        }
+    }
+    out
 }
 
 #[cfg(test)]

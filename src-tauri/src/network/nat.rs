@@ -22,22 +22,18 @@ pub fn enable(server: Ipv4Addr, mask: Ipv4Addr) -> Result<(), String> {
     let network = Ipv4Addr::from(u32::from(server) & u32::from(mask));
     let prefix = format!("{network}/{}", u32::from(mask).count_ones());
     disable();
-    powershell(&format!(
+    netsh::powershell(&format!(
         "New-NetNat -Name '{NAT_NAME}' -InternalIPInterfaceAddressPrefix '{prefix}' | Out-Null"
     ))
-    .map_err(|e| format!("internet delen (NAT) aanzetten mislukt: {e}"))
+    .map_err(|e| say!(
+        "Internet delen lukte niet. Misschien gebruikt een ander programma dit al, zoals Hyper-V of Docker. ({e})",
+        "Could not share the internet. Another program may be using this already, such as Hyper-V or Docker. ({e})"
+    ))
 }
 
 /// Haal de NAT-regel weg; een ontbrekende regel is geen fout.
 pub fn disable() {
-    let _ = powershell(&format!(
+    let _ = netsh::powershell(&format!(
         "Remove-NetNat -Name '{NAT_NAME}' -Confirm:$false -ErrorAction SilentlyContinue"
     ));
-}
-
-fn powershell(command: &str) -> Result<(), String> {
-    netsh::run_program(
-        "powershell",
-        &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
-    )
 }

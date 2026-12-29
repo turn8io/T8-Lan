@@ -22,11 +22,6 @@ export default defineConfig(async () => ({
     minify: "oxc",
     cssMinify: true,
     sourcemap: false,
-    rollupOptions: {
-      output: {
-        manualChunks: undefined,
-      },
-    },
   },
 
   envPrefix: ["VITE_", "TAURI_ENV_*"],

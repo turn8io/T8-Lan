@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useStore, type ConfirmChoice } from "../store";
 
 /**
@@ -11,6 +11,7 @@ import { useStore, type ConfirmChoice } from "../store";
 export default function ConfirmDialog() {
   const req = useStore((s) => s.confirmReq);
   const setReq = useStore((s) => s.setConfirmReq);
+  const modal = useRef<HTMLDivElement>(null);
 
   const answer = (choice: ConfirmChoice) => {
     if (!req) return;
@@ -22,6 +23,13 @@ export default function ConfirmDialog() {
     if (!req) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") answer("cancel");
+      if (e.key !== "Tab") return;
+      // Tab blijft binnen de vraag; het venster erachter is niet te bedienen.
+      const buttons = [...(modal.current?.querySelectorAll("button") ?? [])];
+      const at = buttons.findIndex((b) => b === document.activeElement);
+      const next = at < 0 ? 0 : (at + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length;
+      e.preventDefault();
+      buttons[next]?.focus();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -34,6 +42,7 @@ export default function ConfirmDialog() {
   return (
     <div className="modal-backdrop" onMouseDown={() => answer("cancel")}>
       <div
+        ref={modal}
         className={`modal${req.danger ? " modal--danger" : ""}`}
         role="dialog"
         aria-modal="true"
@@ -72,13 +81,15 @@ export default function ConfirmDialog() {
               <button type="button" className="btn btn--ghost" onClick={() => answer("cancel")} autoFocus>
                 {req.cancelLabel}
               </button>
-              <button
-                type="button"
-                className={`btn ${req.danger ? "btn--danger" : "btn--primary"}`}
-                onClick={() => answer("confirm")}
-              >
-                {req.confirmLabel}
-              </button>
+              {req.confirmLabel && (
+                <button
+                  type="button"
+                  className={`btn ${req.danger ? "btn--danger" : "btn--primary"}`}
+                  onClick={() => answer("confirm")}
+                >
+                  {req.confirmLabel}
+                </button>
+              )}
             </>
           )}
         </div>

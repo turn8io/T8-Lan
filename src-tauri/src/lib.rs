@@ -1,6 +1,9 @@
+#[macro_use]
+mod text;
 pub mod autostart;
 mod commands;
 mod network;
+pub mod recovery;
 mod settings;
 pub mod single_instance;
 mod ssid_watcher;
@@ -26,6 +29,7 @@ const LINK_HISTORY: usize = 6;
 const SLOW_RTT_MS: u32 = 400;
 
 pub fn run() {
+    window::forget_webview_overrides();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -34,12 +38,12 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        commands::handle_shortcut(app, shortcut);
+                        commands::hotkeys::handle_shortcut(app, shortcut);
                     }
                 })
                 .build(),
         )
-        .manage(Arc::new(commands::PingController::new()))
+        .manage(Arc::new(commands::ping::PingController::new()))
         .manage(Arc::new(switching::UndoState::new()))
         .manage(Arc::new(ssid_watcher::SsidWatcher::new()))
         .manage(Arc::new(network::dhcp::DhcpServer::new()))
@@ -60,23 +64,24 @@ pub fn run() {
             commands::has_redo,
             commands::undo_last_switch,
             commands::redo_last_switch,
-            commands::update_hotkeys,
+            commands::hotkeys::update_hotkeys,
+            commands::hotkeys::pause_hotkeys,
             commands::ssid_watcher_set_enabled,
-            commands::ping_start,
-            commands::ping_stop,
-            commands::dns_ping,
+            commands::ping::ping_start,
+            commands::ping::ping_stop,
+            commands::ping::dns_ping,
             commands::open_external,
             commands::get_app_version,
             commands::show_main_window,
             commands::set_autostart,
             commands::autostart_registered,
-            commands::dhcp_start,
-            commands::dhcp_stop,
-            commands::dhcp_status,
-            commands::hotspot_start,
-            commands::hotspot_stop,
-            commands::hotspot_cards,
-            commands::hotspot_set_internet,
+            commands::server::dhcp_start,
+            commands::server::dhcp_stop,
+            commands::server::dhcp_status,
+            commands::server::hotspot_start,
+            commands::server::hotspot_stop,
+            commands::server::hotspot_cards,
+            commands::server::hotspot_set_internet,
         ])
         .setup(|app| {
             let main_window = app
@@ -86,7 +91,7 @@ pub fn run() {
             let stored_settings = settings::load(app.handle()).unwrap_or_default();
             window::position_initial(&main_window, stored_settings.window.as_ref());
 
-            commands::apply_hotkeys(app.handle(), &stored_settings);
+            commands::hotkeys::apply_hotkeys(app.handle(), &stored_settings);
 
             if !stored_settings.ssid_rules.is_empty() {
                 let watcher = app.state::<Arc<ssid_watcher::SsidWatcher>>().inner().clone();
@@ -95,6 +100,9 @@ pub fn run() {
                     ssid_watcher::start(handle, watcher).await;
                 });
             }
+
+            // Eerst terugzetten wat een harde stop liet staan; daarna pas kan er iets nieuws starten.
+            switching::first_turn(recovery::clean_up);
 
             tray::build(app.handle())?;
 
@@ -140,11 +148,11 @@ pub fn run() {
                         .any(|r| r.map_or(true, |ms| ms >= SLOW_RTT_MS));
 
                     let (link, label) = if fails >= OFFLINE_AFTER_FAILS {
-                        (tray::LinkState::Offline, "offline".to_string())
+                        (tray::LinkState::Offline, say!("geen internet, DNS-server antwoordt niet", "no internet, DNS server does not reply"))
                     } else if shaky {
                         let detail = match rtt {
-                            Some(ms) => format!("unstable, {ms} ms"),
-                            None => "unstable, packet loss".to_string(),
+                            Some(ms) => say!("wisselvallig, {ms} ms", "unstable, {ms} ms"),
+                            None => say!("wisselvallig, gemiste pings", "unstable, packet loss"),
                         };
                         (tray::LinkState::Unstable, detail)
                     } else {
@@ -182,17 +190,23 @@ pub fn run() {
         .expect("error while building T8-Lan");
 
     app.run(|app, event| {
-        // Bij afsluiten (tray "Quit") de DHCP-server netjes stoppen, zodat de adapter
-        // niet op 192.168.8.8 blijft hangen.
-        if let RunEvent::ExitRequested { .. } = event {
-            if let Some(server) = app.try_state::<Arc<network::dhcp::DhcpServer>>() {
-                if server.is_running() {
-                    let _ = server.stop(app);
-                }
-            }
-            if let Some(hotspot) = app.try_state::<Arc<network::hotspot::Hotspot>>() {
-                hotspot.stop();
-            }
+        // "Afsluiten" in het systeemvak geeft ExitRequested. Bij afmelden of uitzetten van de pc
+        // komt alleen Exit, en na "Afsluiten" allebei; de tweede keer is er niets meer te doen.
+        if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
+            stop_servers(app);
         }
     });
+}
+
+/// Zet de DHCP-server en de hotspot uit, zodat de netwerkkaart niet op 192.168.8.8 blijft staan.
+fn stop_servers(app: &tauri::AppHandle) {
+    let _turn = switching::last_turn();
+    if let Some(server) = app.try_state::<Arc<network::dhcp::DhcpServer>>() {
+        if server.is_running() {
+            let _ = server.stop(app);
+        }
+    }
+    if let Some(hotspot) = app.try_state::<Arc<network::hotspot::Hotspot>>() {
+        commands::server::stop_hotspot(&hotspot);
+    }
 }

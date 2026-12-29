@@ -13,17 +13,19 @@
 //! Bewust "rustig": enkele probes, luisteren, klaar. Geen authenticatie, geen SOAP-calls
 //! naar het apparaat.
 
-use super::{rank, DeviceInfo};
-use socket2::{Domain, Protocol, Socket, Type};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::time::{Duration, Instant};
+use super::xml::text_of;
+use super::{listen, rank, DeviceInfo};
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::time::Duration;
 
 const WSD_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 const WSD_PORT: u16 = 3702;
 const PROBE_INTERVAL: Duration = Duration::from_millis(900);
 /// Bij een probe per adres antwoorden honderden apparaten vrijwel tegelijk met 2-3 kB elk;
-/// de standaardbuffer van 64 kB loopt dan over.
-const RECV_BUFFER: usize = 2 * 1024 * 1024;
+/// de standaardbuffer van 64 kB loopt dan over. Bij het versturen net zo: Windows houdt een
+/// probe naar een leeg adres seconden vast, en met een volle buffer wacht de hele ronde daarop
+/// (gemeten bij 254 lege adressen: 9 s, langer dan we luisteren). Ruim genoeg voor een /22.
+const BUFFER: usize = 2 * 1024 * 1024;
 
 /// WS-Discovery Probe. `types` is leeg (alles) of `dn:NetworkVideoTransmitter` (camera's).
 fn probe_xml(types: &str) -> String {
@@ -44,12 +46,13 @@ xmlns:dn=\"http://www.onvif.org/ver10/network/wsdl\">\
 
 /// WS-Discovery als multicast via de adapter met IP `iface`; roept `on_device` aan per
 /// gevonden ONVIF-apparaat (ontdubbeld op IP). Faalt stil als multicast niet kan.
-pub fn discover<F>(iface: Ipv4Addr, listen: Duration, on_device: F)
+pub fn discover<F, R>(iface: Ipv4Addr, listen: Duration, in_range: R, on_device: F)
 where
     F: Fn(DeviceInfo),
+    R: Fn(Ipv4Addr) -> bool,
 {
-    let group: SocketAddr = SocketAddrV4::new(WSD_GROUP, WSD_PORT).into();
-    probe_loop(iface, listen, on_device, |socket, probe| {
+    let group = SocketAddrV4::new(WSD_GROUP, WSD_PORT);
+    probe_loop(iface, listen, in_range, on_device, |socket, probe| {
         let _ = socket.send_to(probe, group);
     });
 }
@@ -59,7 +62,7 @@ pub fn discover_unicast<F>(iface: Ipv4Addr, hosts: &[Ipv4Addr], listen: Duration
 where
     F: Fn(DeviceInfo),
 {
-    probe_loop(iface, listen, on_device, |socket, probe| {
+    probe_loop(iface, listen, |ip| hosts.contains(&ip), on_device, |socket, probe| {
         for host in hosts {
             let _ = socket.send_to(probe, SocketAddrV4::new(*host, WSD_PORT));
         }
@@ -69,75 +72,58 @@ where
 /// Stuur elke [`PROBE_INTERVAL`] een probe via `send` en verwerk de antwoorden, `listen`
 /// lang. Afwisselend een camera-specifieke en een generieke probe: sommige apparaten
 /// reageren alleen op de één, andere alleen op de ander.
-fn probe_loop<F, S>(iface: Ipv4Addr, listen: Duration, on_device: F, send: S)
+fn probe_loop<F, R, S>(iface: Ipv4Addr, listen: Duration, in_range: R, on_device: F, send: S)
 where
     F: Fn(DeviceInfo),
+    R: Fn(Ipv4Addr) -> bool,
     S: Fn(&UdpSocket, &[u8]),
 {
-    let Some(socket) = bind_socket(iface) else {
+    let Ok(socket) = bind_socket(iface) else {
         return;
     };
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(300)));
-
     let probes = [probe_xml("dn:NetworkVideoTransmitter"), probe_xml("")];
-    let start = Instant::now();
-    let deadline = start + listen;
-    let mut next_probe = start;
-    let mut probe_idx = 0usize;
-    // Antwoorden zijn 1,7 tot 3,4 kB (gemeten) en komen gefragmenteerd binnen.
-    let mut buf = [0u8; 8192];
-    let mut seen: Vec<String> = Vec::new();
-
-    while Instant::now() < deadline {
-        let now = Instant::now();
-        if now >= next_probe {
-            send(&socket, probes[probe_idx % probes.len()].as_bytes());
-            probe_idx += 1;
-            next_probe = now + PROBE_INTERVAL;
+    let mut rounds = probes.iter().cycle();
+    let ask = || {
+        if let Some(probe) = rounds.next() {
+            send(&socket, probe.as_bytes());
         }
-        // Een fout is een read-timeout of de ICMP-melding van een adres zonder ONVIF.
-        if let Ok((n, from)) = socket.recv_from(&mut buf) {
-            let xml = String::from_utf8_lossy(&buf[..n]);
-            let from_ip = match from {
-                SocketAddr::V4(v4) => Some(*v4.ip()),
-                _ => None,
-            };
-            if let Some(dev) = parse_probe_match(&xml, from_ip) {
-                if !seen.contains(&dev.ip) {
-                    seen.push(dev.ip.clone());
-                    on_device(dev);
-                }
-            }
-        }
-    }
+        PROBE_INTERVAL
+    };
+    let read = |data: &[u8], from: Ipv4Addr| {
+        let device = parse_probe_match(&String::from_utf8_lossy(data), from, &in_range)?;
+        Some((device.ip.clone(), device))
+    };
+    listen::ask_and_listen(&socket, listen, ask, read, on_device);
 }
 
 /// Bind op een vrije poort van de scan-adapter; antwoorden komen unicast terug.
-fn bind_socket(iface: Ipv4Addr) -> Option<UdpSocket> {
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
-    let bind_addr: SocketAddr = SocketAddrV4::new(iface, 0).into();
-    socket.bind(&bind_addr.into()).ok()?;
-    let _ = socket.set_recv_buffer_size(RECV_BUFFER);
+fn bind_socket(iface: Ipv4Addr) -> std::io::Result<UdpSocket> {
+    let socket = listen::bind(SocketAddrV4::new(iface, 0), false, Duration::from_millis(300))?;
+    let _ = socket.set_recv_buffer_size(BUFFER);
+    let _ = socket.set_send_buffer_size(BUFFER);
     let _ = socket.set_multicast_if_v4(&iface);
     let _ = socket.set_multicast_ttl_v4(1);
-    Some(socket.into())
+    Ok(socket.into())
 }
 
-/// Parse een `ProbeMatch`. Het IP komt uit `XAddrs` (eerste http-URL); valt terug op het
-/// afzenderadres als XAddrs ontbreekt of onbruikbaar is. Merk/model uit de scopes.
-fn parse_probe_match(xml: &str, from: Option<Ipv4Addr>) -> Option<DeviceInfo> {
+/// Parse een `ProbeMatch`. Het IP komt uit `XAddrs` (eerste http-URL), zolang dat van de
+/// afzender is of in het scanbereik ligt; anders het adres van de afzender, zodat een
+/// apparaat zich niet voor een willekeurig adres kan uitgeven. Merk/model uit de scopes.
+fn parse_probe_match(xml: &str, from: Ipv4Addr, in_range: impl Fn(Ipv4Addr) -> bool) -> Option<DeviceInfo> {
     if !xml.contains("ProbeMatch") {
         return None;
     }
-    let xaddrs = extract_tag(xml, "XAddrs").unwrap_or_default();
+    let xaddrs = text_of(xml, "XAddrs").unwrap_or_default();
     let ip = xaddrs
         .split_whitespace()
         .find_map(ip_from_url)
-        .or_else(|| from.map(|a| a.to_string()))?;
+        .filter(|ip| *ip == from || in_range(*ip))
+        .unwrap_or(from)
+        .to_string();
 
     // WS-Discovery is breder dan ONVIF: ook printers en pc's antwoorden op de generieke
     // probe. Alleen een antwoord met ONVIF-scopes is een camera of recorder.
-    let scopes = extract_tag(xml, "Scopes").unwrap_or_default();
+    let scopes = text_of(xml, "Scopes").unwrap_or_default();
     if !scopes.contains("onvif://") {
         return None;
     }
@@ -222,26 +208,6 @@ fn brand_before_model(name: &str, hardware: &str) -> Option<String> {
     (tail.eq_ignore_ascii_case(hardware) && !prefix.is_empty()).then(|| prefix.to_string())
 }
 
-/// Pak de tekst van het eerste element `<prefix:tag>` of `<tag>`, ongeacht de prefix
-/// (`d:`, `wsdd:`, `tns:`, ...), die per fabrikant verschilt.
-fn extract_tag(xml: &str, tag: &str) -> Option<String> {
-    let mut search_from = 0usize;
-    while let Some(rel) = xml[search_from..].find(&format!("{tag}>")) {
-        let close_angle = search_from + rel + tag.len() + 1;
-        // Het begin van deze opening-tag: terug naar '<'.
-        let open_start = xml[..close_angle].rfind('<')?;
-        let open_tag = &xml[open_start + 1..close_angle - 1];
-        // Moet een opening zijn (geen '/') en `tag` als lokale naam hebben.
-        let local = open_tag.rsplit(':').next().unwrap_or(open_tag);
-        if !open_tag.starts_with('/') && local == tag {
-            let end = xml[close_angle..].find("</")? + close_angle;
-            return Some(xml[close_angle..end].trim().to_string());
-        }
-        search_from = close_angle;
-    }
-    None
-}
-
 fn host_port_from_url(url: &str) -> Option<(String, u16)> {
     let rest = url
         .strip_prefix("http://")
@@ -254,23 +220,22 @@ fn host_port_from_url(url: &str) -> Option<(String, u16)> {
     }
 }
 
-fn ip_from_url(url: &str) -> Option<String> {
-    let (host, _) = host_port_from_url(url)?;
-    host.parse::<Ipv4Addr>().ok().map(|ip| ip.to_string())
+fn ip_from_url(url: &str) -> Option<Ipv4Addr> {
+    host_port_from_url(url)?.0.parse().ok()
 }
 
-/// Minimale percent-decoding (scopes zijn URL-gecodeerd: `%20` = spatie).
+/// Minimale percent-decoding (scopes zijn URL-gecodeerd: `%20` = spatie). Werkt op bytes en nooit
+/// op stukken tekst: een apparaat mag alles sturen, en midden in een teken knippen stopt het programma.
 fn url_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        let hex = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
+        if let (b'%', Some(high), Some(low)) = (bytes[i], hex(i + 1), hex(i + 2)) {
+            out.push((high * 16 + low) as u8);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;
@@ -296,9 +261,29 @@ onvif://www.onvif.org/location/city/hangzhou</wsdd:Scopes>\
 <wsdd:MetadataVersion>10</wsdd:MetadataVersion>\
 </wsdd:ProbeMatch></wsdd:ProbeMatches></SOAP-ENV:Body></SOAP-ENV:Envelope>";
 
+    /// Het adres in `SAMPLE`.
+    const CAM: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 64);
+
+    /// Een ronde langs het grootste bereik moet in een keer in de verzendbuffer passen.
+    #[test]
+    fn a_whole_round_fits_in_the_send_buffer() {
+        let socket = socket2::Socket::from(bind_socket(Ipv4Addr::LOCALHOST).unwrap());
+        let round = 1022 * probe_xml("dn:NetworkVideoTransmitter").len();
+        assert!(socket.send_buffer_size().unwrap() >= round);
+    }
+
+    #[test]
+    fn address_of_someone_else_becomes_the_sender() {
+        let other = Ipv4Addr::new(192, 168, 1, 99);
+        let dev = parse_probe_match(SAMPLE, other, |_| false).unwrap();
+        assert_eq!((dev.ip.as_str(), dev.web_url), ("192.168.1.99", None));
+        let dev = parse_probe_match(SAMPLE, other, |ip| ip == CAM).unwrap();
+        assert_eq!(dev.ip, "192.168.1.64");
+    }
+
     #[test]
     fn parses_hikvision_probe_match() {
-        let dev = parse_probe_match(SAMPLE, None).expect("moet parsen");
+        let dev = parse_probe_match(SAMPLE, CAM, |_| false).expect("moet parsen");
         assert_eq!(dev.ip, "192.168.1.64");
         assert_eq!(dev.brand.as_deref(), Some("Hikvision"));
         assert_eq!(dev.model.as_deref(), Some("DS-2CD2143G0-I"));
@@ -351,7 +336,7 @@ onvif://www.onvif.org/hardware/DS-2CD2387G3-LIS2UY/SL";
     #[test]
     fn non_80_onvif_port_gives_no_web_url() {
         let xml = SAMPLE.replace("http://192.168.1.64/onvif", "http://192.168.1.64:8899/onvif");
-        let dev = parse_probe_match(&xml, None).unwrap();
+        let dev = parse_probe_match(&xml, CAM, |_| false).unwrap();
         assert_eq!(dev.ip, "192.168.1.64");
         assert_eq!(dev.web_url, None);
     }
@@ -359,7 +344,7 @@ onvif://www.onvif.org/hardware/DS-2CD2387G3-LIS2UY/SL";
     #[test]
     fn uses_sender_when_xaddrs_missing() {
         let xml = "<d:ProbeMatch><d:Scopes>onvif://www.onvif.org/name/Cam</d:Scopes></d:ProbeMatch>";
-        let dev = parse_probe_match(xml, Some(Ipv4Addr::new(10, 0, 0, 5))).unwrap();
+        let dev = parse_probe_match(xml, Ipv4Addr::new(10, 0, 0, 5), |_| false).unwrap();
         assert_eq!(dev.ip, "10.0.0.5");
         assert_eq!((dev.brand, dev.model.as_deref(), dev.rank), (None, Some("Cam"), rank::ONVIF_NAME));
     }
@@ -367,19 +352,20 @@ onvif://www.onvif.org/hardware/DS-2CD2387G3-LIS2UY/SL";
     #[test]
     fn ignores_ws_discovery_devices_without_onvif_scopes() {
         let xml = "<d:ProbeMatch><d:Types>wsdp:Device pub:Computer</d:Types><d:XAddrs>http://10.0.0.9:5357/x</d:XAddrs></d:ProbeMatch>";
-        assert!(parse_probe_match(xml, Some(Ipv4Addr::new(10, 0, 0, 9))).is_none());
+        assert!(parse_probe_match(xml, Ipv4Addr::new(10, 0, 0, 9), |_| false).is_none());
+    }
+
+    /// Wat een apparaat ook stuurt, het programma mag er nooit op stoppen.
+    #[test]
+    fn broken_answers_never_stop_the_program() {
+        for broken in crate::util::mangled(SAMPLE.as_bytes()) {
+            let _ = parse_probe_match(&String::from_utf8_lossy(&broken), CAM, |_| true);
+        }
     }
 
     #[test]
     fn ignores_non_probe_match() {
-        assert!(parse_probe_match("<e:Envelope><e:Body/></e:Envelope>", None).is_none());
-    }
-
-    #[test]
-    fn extract_tag_ignores_prefix_and_closing_tags() {
-        let xml = "<a:Env><b:XAddrs>http://1.2.3.4/x</b:XAddrs></a:Env>";
-        assert_eq!(extract_tag(xml, "XAddrs").as_deref(), Some("http://1.2.3.4/x"));
-        assert_eq!(extract_tag("<X></X>", "XAddrs"), None);
+        assert!(parse_probe_match("<e:Envelope><e:Body/></e:Envelope>", CAM, |_| true).is_none());
     }
 
     #[test]
@@ -387,5 +373,16 @@ onvif://www.onvif.org/hardware/DS-2CD2387G3-LIS2UY/SL";
         assert_eq!(url_decode("A%20B%2DC"), "A B-C");
         assert_eq!(url_decode("plain"), "plain");
         assert_eq!(url_decode("bad%zz"), "bad%zz");
+        assert_eq!(url_decode("eind%4"), "eind%4");
+        assert_eq!(url_decode("eind%41"), "eindA");
+    }
+
+    /// Slordig gecodeerde naam of kapotte byte: vóór 26-12-2026 stopte het hele programma hierop.
+    #[test]
+    fn url_decode_survives_multibyte_characters_after_percent() {
+        assert_eq!(url_decode("%aé"), "%aé");
+        assert_eq!(url_decode("%é"), "%é");
+        let broken = String::from_utf8_lossy(b"Cam%\xff1");
+        assert_eq!(url_decode(&broken), "Cam%\u{FFFD}1");
     }
 }

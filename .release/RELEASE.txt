@@ -1,3 +1,43 @@
+Gebouwd:    2026-12-27 12:42 (lokale tijd), getekend 2026-12-27 19:46
+Versie:     0.6.3
+Bestand:    T8-Lan-v0.6-setup.exe
+SHA-256:    c9e280820f2ac6a7d066449983795df1836865aa2ebd5eba16886751c4270dcb
+Getekend:   Turn8.io BV (Azure Trusted Signing)
+Bron:       label v0.6.3. Geen nieuwe bouw: T8-Lan.exe uit de geteste installer
+            f79705e4f3263a3d9bcb20dfe7f133edb34df98af44be3ad0fc5e145c4801442 gehaald, getekend en ingepakt met het
+            installer.nsi van die bouw. Getekende exe verschilt van de ongetekende alleen in het handtekeningblok.
+Sommen en controle:
+            T8-Lan.exe voor tekenen: 81d605a0b227ad13137683a24ce131965e87efa971fdbea4afeaf66138d9c03a
+            T8-Lan.exe na tekenen:  5cbfab89ad45dafa771d12228c6e9c6b3702c2e204a42b3c85aa5b5a943db929
+            installer voor tekenen: 9c621224885ca6dec7a5649801407ac01280f43bf0d6666f3d4e8d6aa3b3f5da
+            installer na tekenen:   c9e280820f2ac6a7d066449983795df1836865aa2ebd5eba16886751c4270dcb
+            T8-Lan.exe: Valid CN=Turn8.io BV, O=Turn8.io BV, L=Bergen, S=Limburg, C=NL tijdstempel CN=Microsoft Public RSA Time Stamping Authority, OU=nShield TSS ESN:7B1A-05E0-D947, OU=Microsoft Ireland Operations Limited, O=Microsoft Corporation, L=Redmond, S=Washington, C=US
+            signtool verify /pa T8-Lan.exe: Successfully verified: T8-Lan.exe
+            T8-Lan-v0.6-setup.exe: Valid CN=Turn8.io BV, O=Turn8.io BV, L=Bergen, S=Limburg, C=NL tijdstempel CN=Microsoft Public RSA Time Stamping Authority, OU=nShield TSS ESN:7B1A-05E0-D947, OU=Microsoft Ireland Operations Limited, O=Microsoft Corporation, L=Redmond, S=Washington, C=US
+            signtool verify /pa T8-Lan-v0.6-setup.exe: Successfully verified: T8-Lan-v0.6-setup.exe
+Uitgegeven: 2026-12-29
+Wijzigingen:
+
+  (vorige uitgave: 0.6.1; 0.6.2 is overgeslagen)
+  DHCP-server en hotspot
+  - Waarschuwt voor een andere DHCP-server (meestal de router) voor het starten, en gaat uit als er later een bijkomt.
+  - Zet de netwerkkaart terug bij uitzetten, afmelden, verwijderen of na een harde stop.
+  - De WiFi-hotspot start niet meer met het wachtwoord uit de handleiding; kies een eigen wachtwoord.
+  Netwerkscan
+  - Vindt weer camera's die werden overgeslagen; merken kloppen beter; de uitslag blijft bij een ander tabblad.
+  Venster en instellen
+  - Nieuw icoon. Foute maskers, adressen en DNS-servers worden niet meer ingesteld; meldingen zeggen wat je kunt doen.
+  - Instellingen gaan niet meer verloren bij twee wijzigingen tegelijk.
+  Beveiliging
+  - Altijd in Program Files; strengere controle van antwoorden van apparaten.
+  - Andere programma's kunnen het venster niet meer via WebView2-instellingen beinvloeden.
+  Bekend punt
+  - Internet delen via de hotspot werkt alleen als Hyper-V aan staat in Windows (Windows Home heeft dat niet). Zonder
+    Hyper-V gaat het niet aan en noemt de melding de verkeerde oorzaak. Dit was in 0.6.1 ook al zo; 0.6.4 zegt het goed.
+    T8-Lan zet Hyper-V niet zelf aan. Het is een onderdeel van Windows met extra diensten en een virtuele netwerkkaart;
+    zet het alleen aan als u internet delen nodig heeft.
+
+
 Gebouwd:    2026-12-03 19:15 (lokale tijd)
 Versie:     0.6.1
 Bestand:    T8-Lan-v0.6-setup.exe

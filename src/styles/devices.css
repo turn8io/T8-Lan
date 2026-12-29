@@ -1,0 +1,205 @@
+/* ============================================================
+   Netwerkscan — apparatenlijst
+   ============================================================ */
+
+/* Dekkende balk die de scan-knop bovenaan vasthoudt terwijl de lijst scrollt (in
+   .tab-panel). Loopt tot de panelranden; het ::before dekt de paneel-padding bóven de
+   balk af, zodat er geen zoekresultaten half boven de knop verschijnen. */
+.network-scan-bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: 0 -10px;
+  padding: 0 10px 4px;
+  background: #0f0f12;
+}
+.network-scan-bar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 14px;
+  background: #0f0f12;
+}
+
+/* Knoptekst vet, in dezelfde uppercase/letter-spacing als de veld-labels. */
+/* Scanknop met een driehoekje rechts: daarmee kies je het bereik van de scan. */
+.scan-split {
+  display: flex;
+  gap: 1px;
+}
+.scan-split > .network-scan-btn {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.scan-split__caret {
+  flex: 0 0 26px;
+  padding-left: 0;
+  padding-right: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.scan-range {
+  display: block;
+  margin-top: 3px;
+  font-size: 10px;
+  color: var(--fg-muted);
+  text-align: center;
+}
+.scan-menu {
+  margin-top: 4px;
+  padding: 3px;
+  background: #1b1b20;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.scan-menu .cselect__opt.is-selected {
+  color: var(--t8-yellow);
+}
+.scan-menu__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.scan-menu__row > .cselect__opt,
+.scan-menu__row > .input {
+  flex: 1;
+  min-width: 0;
+}
+.scan-menu__row > .input {
+  font-size: 10.5px;
+  padding: 4px 6px;
+}
+.scan-menu__remove {
+  flex: 0 0 20px;
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+.scan-menu__remove:hover {
+  color: var(--err);
+}
+.network-scan-btn {
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  font-size: 10px;
+  font-weight: 700;
+}
+/* Geen "wegschietende" knop bij klikken (de primaire knop verschuift normaal 1px). */
+.network-scan-btn:active:not(:disabled) {
+  transform: none;
+}
+
+/* Geen eigen scrollbar: de hele tab scrollt al via .tab-panel. */
+.device-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Rij i.p.v. tegel: IP boven, merk/type eronder; rijen gescheiden door een dunne lijn. */
+.device-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 1px 2px;
+  border-bottom: 1px solid var(--border);
+  line-height: 1.1;
+  transition: background var(--dur-fast) var(--ease);
+}
+.device-row:last-child {
+  border-bottom: none;
+}
+
+.device-row--link {
+  cursor: pointer;
+}
+.device-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.device-row__main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.device-ip {
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 11px;
+  color: var(--fg);
+}
+
+/* Geel webicoon achter het IP als er een webinterface draait (tekst blijft wit). */
+.device-web {
+  display: inline-flex;
+  align-items: center;
+  color: var(--t8-yellow);
+}
+
+.device-brand {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+
+/* Derde regel, bv. de paneelnaam van een alarmsysteem. */
+.device-detail {
+  font-size: 9.5px;
+  color: var(--fg-faint);
+}
+
+/* Actieknoppen (ping + kopieer) gegroepeerd, rechts uitgelijnd. */
+.device-row__main .tt-wrap {
+  margin-left: auto;
+}
+.device-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.device-actions .tt-wrap {
+  margin-left: 0;
+}
+.device-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  color: var(--t8-yellow);
+  opacity: 0;
+  border-radius: 4px;
+  transition: opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
+}
+.device-row:hover .device-copy {
+  opacity: 1;
+}
+.device-copy:hover {
+  color: var(--t8-yellow-soft);
+  background: rgba(236, 194, 9, 0.15);
+}
+/* het ping-icoon is altijd zichtbaar (primaire actie, net als de wereldbol) */
+.device-ping {
+  opacity: 1;
+}
+
+/* delete button used by SSID rule cards */
+.recent-item__close {
+  width: 24px;
+  color: var(--fg-faint);
+  font-size: 15px;
+  line-height: 1;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.recent-item__close:hover {
+  background: rgba(239, 68, 68, 0.15);
+  color: var(--err);
+}

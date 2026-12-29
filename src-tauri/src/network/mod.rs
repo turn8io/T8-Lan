@@ -4,7 +4,7 @@ pub mod dns;
 pub mod hotspot;
 pub mod ip;
 pub mod nat;
-mod netsh;
+pub mod netsh;
 pub mod ping;
 pub mod scan;
 pub mod wifi;
@@ -16,7 +16,7 @@ pub struct AdapterInfo {
     pub friendly_name: String,
     pub description: String,
     pub luid: u64,
-    /// MAC-adres in kleine letters met dubbele punten ("dc:56:7b:d9:fc:1b"), leeg als onbekend.
+    /// MAC-adres in kleine letters met dubbele punten ("dc:56:7b:00:00:01"), leeg als onbekend.
     pub mac: String,
     pub kind: AdapterKind,
     pub is_up: bool,
